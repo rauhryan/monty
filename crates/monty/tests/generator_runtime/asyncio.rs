@@ -3,27 +3,59 @@
 use std::collections::HashMap;
 
 use monty::{Dump, ReplProgress, Session, SessionRef, dump};
-use monty_types::{ExcType, ExtFunctionResult, MontyException, MontyObject, PrintWriter};
+use monty_types::{
+    ExcType, ExtFunctionResult, ModuleFile, MontyException, MontyObject, MontyUuid, OsFunctionCall, PrintWriter,
+};
 
 use super::support::{COLLECT, check_public_fixture_snapshots, checked_run, new_repl, restore_after_disposal};
 
-/// Public authoring acceptance: real imports, variadic starred gathering and
-/// snapshot-owned host requests, with no authored bridge calls.
+/// Serve an async Python module and its external dependency through ordinary imports.
+fn start_with_client(source: &str) -> ReplProgress {
+    let mut progress = new_repl().feed_start(source, vec![], PrintWriter::Disabled).unwrap();
+    for name in ["client", "transport"] {
+        let ReplProgress::OsCall(call) = progress else {
+            panic!("expected import of {name}")
+        };
+        assert!(matches!(&call.function_call, OsFunctionCall::Import(args) if args.module == name));
+        let result = if name == "client" {
+            ExtFunctionResult::ModuleFile(ModuleFile {
+                path: "/client.py".to_owned(),
+                source: "from transport import send\nasync def fetch(value):\n    return await send(value)\n"
+                    .to_owned(),
+            })
+        } else {
+            ExtFunctionResult::Return(MontyObject::module(
+                name,
+                MontyUuid::from_u128(1),
+                [(
+                    MontyObject::string("send"),
+                    MontyObject::function("transport.send", None),
+                )],
+            ))
+        };
+        progress = call.resume(result, PrintWriter::Disabled).unwrap();
+    }
+    progress
+}
+
+/// Gather imported coroutines and answer each host call on a fresh restore.
 #[test]
-fn standard_python_host_reads() {
-    let repl = new_repl();
-    let source = concat!(
-        "from __monty_host__ import host_coroutines\n",
-        "import asyncio\nfrom sandbox import read_file\n",
-        "async def main():\n",
-        "    paths = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']\n",
-        "    return await asyncio.gather(*(read_file(path) for path in paths))\n",
-        "main()._native1()",
+fn imported_coroutines_gather_in_argument_order() {
+    let mut progress = start_with_client(
+        r"
+from __monty_host__ import host_coroutines
+import asyncio
+from client import fetch
+
+async def main():
+    return await asyncio.gather(*(fetch(i) for i in range(5)))
+
+main()._native1()
+",
     );
-    let mut progress = repl.feed_start(source, vec![], PrintWriter::Stdout).unwrap();
     let mut ids = Vec::new();
     while let ReplProgress::FunctionCall(call) = progress {
-        assert_eq!(call.function_name, "sandbox.exchange");
+        assert_eq!(call.function_name, "transport.send");
         ids.push(call.call_id);
         progress = call.resume_pending(PrintWriter::Stdout).unwrap();
     }
@@ -56,27 +88,30 @@ fn standard_python_host_reads() {
 }
 
 #[test]
-fn playground_capabilities_restore_and_release() {
-    let repl = new_repl();
-    let source = concat!(
-        "from __monty_host__ import host_coroutines\n",
-        "import asyncio\nfrom sandbox import ask, random, echo, sample, decision, document_create, document_read, document_edit, present_choices, display_document\n",
-        "async def main():\n",
-        "    return await asyncio.gather(*(fn({'message': 'owned'}) for fn in [ask, random, echo, sample, decision, document_create, document_read, document_edit, present_choices, display_document]))\n",
-        "main()._native1()",
+fn imported_coroutines_retain_arguments_across_restore() {
+    let mut progress = start_with_client(
+        r"
+from __monty_host__ import host_coroutines
+import asyncio
+import client
+
+async def main():
+    return await asyncio.gather(*(client.fetch({'message': 'owned'}) for _ in range(10)))
+
+main()._native1()
+",
     );
-    let mut progress = repl.feed_start(source, vec![], PrintWriter::Stdout).unwrap();
     let mut ids = Vec::new();
     while let ReplProgress::FunctionCall(call) = progress {
-        assert_eq!(call.function_name, "sandbox.exchange");
+        assert_eq!(call.function_name, "transport.send");
         ids.push(call.call_id);
         progress = call.resume_pending(PrintWriter::Stdout).unwrap();
     }
     assert_eq!(ids.len(), 10);
-    let bytes = dump("playground.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let bytes = dump("client.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
     drop(progress.into_repl());
     let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
-        panic!("expected pending capabilities")
+        panic!("expected pending calls")
     };
     let pending = restored.into_resolve_futures().unwrap();
     let result = pending
@@ -1264,29 +1299,27 @@ fn native_async_public_queue_snapshot_ownership() {
     }
 }
 
-/// Supplied capabilities are ordinary native coroutines, including direct awaits
-/// and public Tasks. Restores keep their compiled implementation and host wait.
+/// The external call stays lazy until the imported coroutine is awaited or scheduled.
 #[test]
-fn public_sandbox_coroutines_restore_without_dialect() {
-    for capability in ["read_file('a.txt')", "ask({'message': 'question'})"] {
-        for entry in ["direct", "task"] {
+fn imported_coroutines_restore_with_direct_await_and_create_task() {
+    for value in ["'value'", "{'key': 'value'}"] {
+        for entry in ["call", "asyncio.create_task(call)"] {
             let source = format!(
-                "import asyncio\nfrom sandbox import read_file, ask\nasync def main():\n    call = {capability}\n    return await {}\nasyncio.run(main())",
-                if entry == "task" {
-                    "asyncio.create_task(call)"
-                } else {
-                    "call"
-                }
+                r"
+import asyncio
+from client import fetch as request
+
+async def main():
+    call = request({value})
+    return await {entry}
+
+asyncio.run(main())
+"
             );
-            let repl = new_repl();
-            let call = repl
-                .feed_start(&source, vec![], PrintWriter::Disabled)
-                .unwrap()
-                .into_function_call()
-                .unwrap();
-            assert_eq!(call.function_name, "sandbox.exchange");
+            let call = start_with_client(&source).into_function_call().unwrap();
+            assert_eq!(call.function_name, "transport.send");
             let progress = call.resume_pending(PrintWriter::Disabled).unwrap();
-            let bytes = dump("sandbox.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+            let bytes = dump("client.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
             for _ in 0..2 {
                 let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                     panic!("expected genuine suspended snapshot")

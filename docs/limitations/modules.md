@@ -1,7 +1,6 @@
 # Standard library modules
 
-Monty provides a fixed set of stdlib modules, subsets of [AnyIO](anyio.md) and [Pydantic](pydantic.md),
-and the [`sandbox` module](../host-functions.md#sandbox-platform-capabilities).
+Monty provides a fixed set of stdlib modules and subsets of [AnyIO](anyio.md) and [Pydantic](pydantic.md).
 Other imports ask the host, which answers with a [host module](#host-modules) or the module's
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.

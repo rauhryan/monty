@@ -156,7 +156,6 @@ const SANDBOX_MODULES = new Set([
   'quopri',
   'random',
   're',
-  'sandbox',
   'shlex',
   'stat',
   'statistics',

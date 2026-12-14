@@ -722,12 +722,6 @@ def test_a_sandbox_module_name_is_never_looked_up(pool: Monty):
                 'ValueError: module "contextlib" is provided by the sandbox or its type checker and cannot be replaced'
             ),
         ),
-        (
-            'sandbox',
-            snapshot(
-                'ValueError: module "sandbox" is provided by the sandbox or its type checker and cannot be replaced'
-            ),
-        ),
     ],
 )
 def test_an_invalid_module_name_is_refused_when_a_call_reaches_it(pool: Monty, module: str, message: str):

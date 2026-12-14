@@ -82,7 +82,6 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 The following modules are present.
 Monty also supplies subsets of [AnyIO](anyio.md) and [Pydantic](pydantic.md).
-The [`sandbox` module](../host-functions.md#sandbox-platform-capabilities) provides access to host capabilities.
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |

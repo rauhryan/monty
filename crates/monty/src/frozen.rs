@@ -37,12 +37,6 @@ pub(crate) enum FrozenFunction {
     /// Ordinary lazy coroutine over a Rust queue reservation.
     #[serde(rename = "asyncio.Queue.operation")]
     QueueOperation,
-    /// Platform capability; no guest filesystem access.
-    #[serde(rename = "sandbox.read_file")]
-    SandboxReadFile,
-    /// Journal-backed platform capability with a single request object.
-    #[serde(rename = "sandbox.capability")]
-    SandboxCapability,
     /// Suspendable fold loop behind `functools.reduce`.
     #[serde(rename = "functools.reduce")]
     FunctoolsReduce,
@@ -259,12 +253,6 @@ impl FrozenFunction {
             Self::DescriptorHasattr => descriptor::HASATTR_SOURCE,
             Self::AnyioStartSoon => {
                 "def start_soon(group, func, args, check, create):\n    check(group)\n    create(group, func(*args))\n    return None\n"
-            }
-            Self::SandboxReadFile => {
-                "async def read_file(path, exchange):\n    return await exchange({\"capability\": \"sandbox.read_file\", \"arguments\": {\"path\": path}})\n"
-            }
-            Self::SandboxCapability => {
-                "async def capability(name, request, exchange):\n    return await exchange({\"capability\": \"sandbox.\" + name, \"arguments\": request})\n"
             }
             Self::QueueOperation => "async def _queue_operation(operation):\n    return await operation\n",
             Self::HostContinuation => "async def _bridge(continuation):\n    return continuation._native1()\n",

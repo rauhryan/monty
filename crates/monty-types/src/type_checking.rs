@@ -251,7 +251,6 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "quopri",
     "random",
     "re",
-    "sandbox",
     "shlex",
     "stat",
     "statistics",

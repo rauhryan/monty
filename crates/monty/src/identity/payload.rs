@@ -54,9 +54,7 @@ pub(super) fn module_function(value: ModuleFunctions) -> u128 {
         ModuleFunctions::Random(function) => function as u32,
         ModuleFunctions::Copy(function) => function as u32,
         ModuleFunctions::Anyio(function) => function as u32,
-        ModuleFunctions::SandboxCapability(function) => function as u32,
         ModuleFunctions::AnyioCheckGroup
-        | ModuleFunctions::SandboxReadFile
         | ModuleFunctions::Contextmanager
         | ModuleFunctions::Closing
         | ModuleFunctions::Asynccontextmanager => return indices_payload(&[module]),

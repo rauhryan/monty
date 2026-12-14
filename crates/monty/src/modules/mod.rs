@@ -45,7 +45,6 @@ pub(crate) mod pathlib;
 pub(crate) mod pydantic;
 pub(crate) mod random;
 pub(crate) mod re;
-pub(crate) mod sandbox;
 pub(crate) mod statistics;
 pub(crate) mod sys;
 pub(crate) mod time;
@@ -69,8 +68,6 @@ pub(crate) enum StandardLib {
     Asyncio,
     /// Bounded supplied AnyIO task-group authoring surface.
     Anyio,
-    /// Supplied platform capabilities, never OS filesystem access.
-    Sandbox,
     /// The `pathlib` module providing object-oriented filesystem paths.
     Pathlib,
     /// The `os` module: environment access, host-mediated filesystem calls and `os.path`.
@@ -149,7 +146,6 @@ impl StandardLib {
             StaticStrings::Typing => Some(Self::Typing),
             StaticStrings::Asyncio => Some(Self::Asyncio),
             StaticStrings::Anyio => Some(Self::Anyio),
-            StaticStrings::Sandbox => Some(Self::Sandbox),
             StaticStrings::Pathlib => Some(Self::Pathlib),
             StaticStrings::Os => Some(Self::Os),
             StaticStrings::OsPath | StaticStrings::Posixpath => Some(Self::OsPath),
@@ -201,7 +197,6 @@ impl StandardLib {
             Self::Typing => typing::create_module(vm),
             Self::Asyncio => asyncio::create_module(vm),
             Self::Anyio => anyio::create_module(vm),
-            Self::Sandbox => sandbox::create_module(vm),
             Self::Pathlib => pathlib::create_module(vm),
             Self::Os => os::create_module(vm),
             Self::OsPath => os_path::create_module(vm),
@@ -246,7 +241,6 @@ impl StandardLib {
             Self::Builtins
             | Self::Sys
             | Self::Anyio
-            | Self::Sandbox
             | Self::Math
             | Self::Unicodedata
             | Self::Itertools
@@ -288,7 +282,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x5791_692f_d964_c912)]
+#[monty_macros::explicit_discriminants(checksum = 0x2f6f_b6ee_cdef_0117)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -296,8 +290,7 @@ pub(crate) enum ModuleFunctions {
     Anyio(anyio::AnyioFunctions) = 1,
     /// Private frozen start_soon admission helper.
     AnyioCheckGroup = 2,
-    SandboxReadFile = 3,
-    SandboxCapability(sandbox::Capability) = 4,
+    // Identity codes 3 and 4 are retired.
     Collections(collections::CollectionsFunctions) = 5,
     Json(json::JsonFunctions) = 6,
     Math(math::MathFunctions) = 7,
@@ -344,8 +337,6 @@ pub(crate) enum ModuleFunctions {
 impl fmt::Display for ModuleFunctions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SandboxReadFile => write!(f, "read_file"),
-            Self::SandboxCapability(capability) => write!(f, "{}", capability.name()),
             Self::Asyncio(func) => write!(f, "{func}"),
             Self::Anyio(func) => write!(f, "{func}"),
             Self::AnyioCheckGroup => write!(f, "anyio_group_admission"),
@@ -394,7 +385,6 @@ impl ModuleFunctions {
         match self {
             Self::Asyncio(_) => "asyncio",
             Self::Anyio(_) | Self::AnyioCheckGroup => "anyio",
-            Self::SandboxReadFile | Self::SandboxCapability(_) => "sandbox",
             Self::Contextmanager | Self::Closing | Self::Asynccontextmanager => "contextlib",
             Self::Collections(_) => "collections",
             Self::Json(_) => "json",
@@ -436,8 +426,6 @@ impl ModuleFunctions {
     /// require host involvement (e.g., `os.getenv()` needs the host to provide environment variables).
     pub fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         match self {
-            Self::SandboxReadFile => sandbox::read_file(vm, args).map(CallResult::Value),
-            Self::SandboxCapability(capability) => sandbox::call(capability, vm, args).map(CallResult::Value),
             Self::Asyncio(functions) => asyncio::call(vm, functions, args),
             Self::Anyio(functions) => anyio::call(vm, functions, args),
             Self::AnyioCheckGroup => anyio::check_group(vm, args),
