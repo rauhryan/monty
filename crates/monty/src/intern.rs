@@ -643,6 +643,8 @@ pub enum StaticStrings {
     AssertNever,
     /// `typing.assert_type()` function.
     AssertType,
+    /// Module name for `import ast`.
+    Ast,
     /// `datetime.astimezone()` method.
     Astimezone,
     /// Module name for `import asyncio`.
@@ -1035,6 +1037,8 @@ pub enum StaticStrings {
     Delay,
     /// `delete` parameter of `bytes.translate()`.
     Delete,
+    /// `property.deleter()` method.
+    Deleter,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
     /// `int.denominator` attribute.
@@ -1183,6 +1187,9 @@ pub enum StaticStrings {
     /// `__delattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__delattr__")]
     DunderDelattr,
+    /// Descriptor hook for deleting an attribute.
+    #[strum(serialize = "__delete__")]
+    DunderDelete,
     /// `Context.__delitem__()`.
     #[strum(serialize = "__delitem__")]
     DunderDelitem,
@@ -1304,6 +1311,12 @@ pub enum StaticStrings {
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
+    /// Descriptor hook for assigning an attribute.
+    #[strum(serialize = "__set__")]
+    DunderSet,
+    /// Hook that receives the owning class and attribute name.
+    #[strum(serialize = "__set_name__")]
+    DunderSetName,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
@@ -1953,6 +1966,8 @@ pub enum StaticStrings {
     Getsize,
     /// `random.getstate()` function.
     Getstate,
+    /// `property.getter()` method.
+    Getter,
     /// `StringIO.getvalue()` / `BytesIO.getvalue()` method.
     Getvalue,
     /// `Path.glob()` method — yields a host scan.
@@ -2299,6 +2314,8 @@ pub enum StaticStrings {
     /// `typing.Literal` marker.
     #[strum(serialize = "Literal")]
     Literal,
+    /// `ast.literal_eval()` function.
+    LiteralEval,
     /// The value of `sys.byteorder` on every target Monty builds for.
     Little,
     /// `ljust()` method, shared by `str` and `bytes`.
@@ -2508,6 +2525,8 @@ pub enum StaticStrings {
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
     MostCommon,
+    /// `type.mro()` method.
+    Mro,
     /// `msg` key of a `ValidationError.errors()` entry.
     Msg,
     /// `mu` parameter of `random.gauss()` and the other normal variates.
@@ -2560,6 +2579,8 @@ pub enum StaticStrings {
     NodeDepth,
     /// `node_offset` parameter of `hashlib.blake2b()`.
     NodeOffset,
+    /// `node_or_string` parameter of `ast.literal_eval()`.
+    NodeOrString,
     /// `repr()`/`str()` text of `None`, interned so rendering allocates nothing.
     #[strum(serialize = "None")]
     NoneRepr,
@@ -3022,6 +3043,8 @@ pub enum StaticStrings {
     Setrecursionlimit,
     /// `random.setstate()` function.
     Setstate,
+    /// `property.setter()` method.
+    Setter,
     /// `hashlib.sha1()` function and hash name.
     Sha1,
     /// `hashlib.sha224()` function and hash name.

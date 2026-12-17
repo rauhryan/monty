@@ -19,6 +19,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
+    bytes::contains_subsequence,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -417,12 +418,15 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
         Ok(self.clone_value(vm.heap))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        self.checked_char_len(vm).map(Some)
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.checked_char_len(vm)?)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.as_str(vm).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // Emptiness is constant-time even when the Unicode length isn't cached.
+        Ok(CallResult::Value(Value::Bool(!self.as_str(vm).is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -811,7 +815,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             // `None` is a lookup miss, which keeps the character.
             let mapped = match table.py_getitem(&key, vm) {
                 Ok(mapped) => Some(mapped),
-                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
+                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => {
+                    raise.drop_with(vm);
+                    None
+                }
                 Err(error) => return Err(error),
             };
             defer_drop!(mapped, vm);
@@ -823,8 +830,8 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         builder.finish(vm.heap)
     }
 
-    #[pyclassmethod(Maketrans)]
-    fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    #[pystaticmethod(Maketrans)]
+    fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?;
         defer_drop!(x, vm);
         defer_drop!(y, vm);
@@ -1903,7 +1910,7 @@ fn coerce_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunResult<
 
 /// Argument shape for `str.split(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "split")]
+#[from_args(name = "split", at_most_total)]
 struct SplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -1913,7 +1920,7 @@ struct SplitArgs {
 
 /// Argument shape for `str.rsplit(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "rsplit")]
+#[from_args(name = "rsplit", at_most_total)]
 struct RsplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -2051,7 +2058,7 @@ impl FromValue for ReplaceCount {
 /// Python 3.13 promoted `count` from positional-only to
 /// positional-or-keyword, hence the un-annotated default.
 #[derive(FromArgs)]
-#[from_args(name = "replace", bad_arg)]
+#[from_args(name = "replace", at_most_total, bad_arg)]
 struct ReplaceArgs {
     #[from_args(pos_only)]
     old: StrArg,
@@ -2138,7 +2145,7 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
-        Ok(super::bytes::contains_subsequence(
+        Ok(contains_subsequence(
             container_str.as_bytes(),
             text.as_bytes(),
             vm.heap.tracker(),
@@ -2194,7 +2201,10 @@ mod tests {
                     if let PyStr::Heap(heap_string) = &string {
                         assert_eq!(heap_string.get(vm.heap).cached_hash.get(), expected_hash);
                         let mut read = crate::py_value::PyValue::from(vm.heap.read(heap_string.id()));
-                        assert_eq!(read.py_len(vm).unwrap(), Some(text.chars().count()));
+                        assert_eq!(
+                            read.py_len_impl_sync(vm).unwrap(),
+                            Some(i64::try_from(text.chars().count()).unwrap())
+                        );
                         assert_eq!(read.py_hash(vm).unwrap(), expected_hash);
                         assert_eq!(read.py_eq_impl(value, vm).unwrap(), Some(true));
                         assert!(!read.py_iadd_impl(&Value::Int(1), vm).unwrap());
@@ -2276,7 +2286,10 @@ mod tests {
                 defer_drop!(result, vm);
                 assert_eq!(result.as_str(vm), Some(expected));
                 let text = PyStr::from_value(result, vm).unwrap();
-                assert_eq!(text.py_len(vm).unwrap(), Some(expected.chars().count()));
+                assert_eq!(
+                    text.py_len_impl_sync(vm).unwrap(),
+                    Some(i64::try_from(expected.chars().count()).unwrap())
+                );
                 assert_eq!(text.is_ascii(vm), expected.is_ascii());
                 assert_eq!(matches!(result, Value::InlineString(_)), expected.len() <= 15);
 

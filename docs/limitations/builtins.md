@@ -107,27 +107,17 @@ It differs from CPython's:
     is snapshotted before the operation begins, so mutating that one is never
     observed at all — `s | t` and `t.update(s)` see all of `s`'s original
     elements even when `__eq__` clears `s` partway through, where CPython's
-    merge stops early. A mutation that empties the set being *probed* rather
-    than walked is a resize to neither engine, but they still answer from
-    different sides of it: with `s`'s own `__eq__` clearing `s`,
-    `s.isdisjoint(t)` is `False` in Monty, which keeps the comparison that
-    matched, and `True` in CPython, which restarts the probe and finds the set
-    empty.
-    In-place `|=`, `-=`, `^=`, and `&=` also snapshot their right operand before mutation.
-    Changes to that operand made by user `__eq__` are not observed.
-- **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`,
-    `|`, `^` and their reflected forms collect those keys through a
-    live, resize-checked walk that calls `__hash__` on each one. CPython probes
-    with each key's stored hash and mostly does not call it at all. So a
-    `__hash__` — or a colliding `__eq__` — that resizes the dict raises
-    `RuntimeError: dictionary changed size during iteration` in Monty where
-    CPython completes, as in `d.keys() - s`; CPython raises too wherever its own
-    walk observes the change, as in `s - d.keys()` and `d.items() - s`.
-    The operand that is *not* the view is snapshotted before these operators
-    begin, so mutating that one is never observed. With a `frozenset` on the left and a keys or items view
-    on the right, `-`, `|`, and `^` return a `frozenset` rather than a `set`.
-    `&` and `isdisjoint` walk and probe the same operands as CPython, set-to-set operators do not
-    re-hash at all, and dict-view equality (`d.keys() == s`) raises exactly where CPython does.
+    merge stops early.
+    With `s`'s own `__eq__` clearing `s` on a match, `s.isdisjoint(t)` returns `False` in Monty and `True` in CPython.
+    In-place `|=`, `-=`, `^=`, and `&=` ignore changes that `__eq__` makes to their right operand.
+    The same applies to `difference_update()`, `intersection_update()`, `symmetric_difference_update()`, and `update()`
+    for `set` or `frozenset` arguments.
+- **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`, `|`, `^` and their reflected forms call
+    `__hash__` on each key; CPython usually does not. If `__hash__` or a colliding `__eq__` resizes the dict, Monty
+    raises `RuntimeError: dictionary changed size during iteration` even in cases where CPython completes, such as
+    `d.keys() - s`. Changes to the operand that is not the view are ignored.
+    With a `frozenset` on the left and a keys or items view on the right, `-`, `|`, and `^` return a `frozenset`
+    rather than a `set`.
 - **`enumerate`, `zip`, `filter`, `map` and `reversed` do not expose CPython's builtin iterator classes.** Type identity,
     introspection, pickling and private attributes differ; these builtins are not subclassable classes.
     Source and callback calls can suspend during construction and when driven by `next`, `for` or comprehensions.
@@ -136,16 +126,6 @@ It differs from CPython's:
     `NotImplementedError`.
 - **`reversed` accepts only built-in reversible containers.** Custom `__reversed__` and sequence-protocol
     fallbacks remain unsupported; see [classes.md](classes.md).
-- **`filter` uses Monty's instance truthiness.** Custom `__bool__` and `__len__` methods are not called.
-    For custom instances, pass an explicit predicate that returns a boolean; see [classes.md](classes.md).
-- **Arity-error wording for some str/bytes methods** — a handful of
-    keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`
-    equivalents) report too-many-arguments as `split expected at most 2 arguments, got 3`, where CPython 3.14's Argument
-    Clinic pre-counts
-    positionals *plus* kwargs and says `split() takes at most 2 arguments (3 given)`. Methods audited against CPython
-    (`encode`, `decode`,
-    `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
-    need a per-function `at_most_total` audit.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.

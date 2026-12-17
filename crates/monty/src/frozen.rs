@@ -18,6 +18,7 @@ use crate::{
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
+    truthiness,
     types::{
         bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
         set, tuple,
@@ -181,6 +182,21 @@ pub(crate) enum FrozenFunction {
     /// Call a `re.sub` replacement function on each match.
     #[serde(rename = "re.sub")]
     ReSub,
+    /// Validate a user length after both length and index hooks return.
+    #[serde(rename = "builtins.len")]
+    Len,
+    /// Resolve and run a user truth hook with length fallback.
+    #[serde(rename = "builtins.bool")]
+    Bool,
+    /// Test the result of the length slot when there is no boolean slot.
+    #[serde(rename = "builtins.len_truth")]
+    LenTruth,
+    /// Negate a suspendable truth test.
+    #[serde(rename = "builtins.not")]
+    Not,
+    /// Validate the result of a user index hook.
+    #[serde(rename = "builtins.index")]
+    Index,
 }
 
 impl FrozenFunction {
@@ -242,6 +258,11 @@ impl FrozenFunction {
             Self::Counter => collections::COUNTER_SOURCE,
             Self::DefaultDict => collections::DEFAULTDICT_SOURCE,
             Self::FrozenSet => set::FROZENSET_SOURCE,
+            Self::Len => truthiness::LEN_SOURCE,
+            Self::Bool => truthiness::BOOL_SOURCE,
+            Self::LenTruth => truthiness::LEN_TRUTH_SOURCE,
+            Self::Index => truthiness::INDEX_SOURCE,
+            Self::Not => truthiness::NOT_SOURCE,
             Self::DescriptorBindCall => descriptor::BIND_CALL_SOURCE,
             Self::DescriptorCall => descriptor::CALL_SOURCE,
             Self::DescriptorMutation => descriptor::MUTATION_SOURCE,
@@ -292,7 +313,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x10fc_fa29_88ea_f336)]
+#[monty_macros::explicit_discriminants(checksum = 0x5e2c_1f96_99e4_9195)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 #[repr(u8)]
@@ -338,6 +359,18 @@ pub(crate) enum FrozenFunctions {
     InitSubclass = 18,
     /// Append an integer to the buffer used by the bytes constructor.
     AppendByte = 19,
+    /// Complete and validate an index conversion without narrowing its magnitude.
+    Index = 20,
+    /// Check a coerced length's sign and range.
+    ValidateLength = 23,
+    /// Require a boolean result from `__bool__`.
+    ValidateBool = 24,
+    /// Require an integer result from `__index__`.
+    ValidateIndex = 25,
+    /// Resolve and bind a class-only truth, length, or index hook.
+    BindTruthHook = 26,
+    /// Invoke a bound truth hook, treating `None` as an opt-out.
+    InvokeBoolHook = 27,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -365,5 +398,11 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::FinishCollection(result) => iter::finish_collection(result, args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateSumStart => sum::validate_start(args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateIterator => iter::call_validate_iterator(args, vm).map(CallResult::Value),
+        FrozenFunctions::BindTruthHook
+        | FrozenFunctions::InvokeBoolHook
+        | FrozenFunctions::Index
+        | FrozenFunctions::ValidateLength
+        | FrozenFunctions::ValidateBool
+        | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),
     }
 }

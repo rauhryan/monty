@@ -389,7 +389,9 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 - **Load only dumps this host produced.**
     Monty checks the header, size and some structural invariants, but these checks cannot make an untrusted dump safe.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
-    This build writes format 63 and accepts fork version headers from 40 through 63.
+    This build writes format 64 and accepts fork version headers from 40 through 64.
+    Format 64 adds bytecode for suspendable truth tests.
+    Recompile older code to allow its implicit truth tests to suspend.
     Older dumps that contain functions from a removed builtin module need their original reader.
     Monty rejects versions outside that range before decoding the state.
     Unreleased builds make no cross-version compatibility guarantee.

@@ -376,6 +376,81 @@ fn external_function_in_next_suspends() {
     }
 }
 
+/// Native length and truthiness consumers impose a synchronous boundary;
+/// handlers inside the hook and around its caller can both catch the error.
+#[test]
+fn native_truthiness_consumers_cannot_suspend() {
+    for (slot, invocation, fallback) in [
+        ("__len__", "random.Random(0).choices(obj, k=0)", "0"),
+        ("__len__", "zip([], strict=obj)", "0"),
+        ("__bool__", "zip([], strict=obj)", "False"),
+    ] {
+        let code = format!(
+            "\
+import random
+
+class Subject:
+    def {slot}(self):
+        if self.catch_inside:
+            try:
+                ext_fn()
+            except NotImplementedError as exc:
+                messages.append(str(exc))
+                return {fallback}
+        return ext_fn()
+messages = []
+obj = Subject()
+obj.catch_inside = True
+{invocation}
+obj.catch_inside = False
+try:
+    {invocation}
+except NotImplementedError as exc:
+    messages.append(str(exc))
+messages"
+        );
+        let mut runner = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
+        let result = runner
+            .run_no_limits(vec![MontyObject::function("ext_fn".to_owned(), None)])
+            .unwrap();
+        let message = "external function 'ext_fn' cannot suspend in this synchronous context".to_owned();
+        assert_eq!(
+            result,
+            MontyObject::list([MontyObject::string(message.clone()), MontyObject::string(message)])
+        );
+    }
+}
+
+/// Frozen iterator consumers can suspend in truth hooks and resume the hook in a fresh session.
+#[test]
+fn iterator_truthiness_consumers_resume_host_calls() {
+    for (slot, invocation, reply) in [
+        ("__len__", "any([obj])", MontyObject::int(1)),
+        ("__bool__", "all([obj])", MontyObject::bool(true)),
+    ] {
+        let code =
+            format!("class Subject:\n    def {slot}(self):\n        return ext_fn()\nobj = Subject()\n{invocation}");
+        let runner = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
+        let progress = runner
+            .start(
+                vec![MontyObject::function("ext_fn", None)],
+                ResourceTracker::default(),
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+        let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected an external call")
+        };
+        for branch in [progress, *restored] {
+            let call = branch.into_function_call().unwrap();
+            assert_eq!(call.function_name, "ext_fn");
+            let result = call.resume(reply.clone(), PrintWriter::Disabled).unwrap();
+            assert_eq!(result.into_complete().unwrap(), MontyObject::bool(true));
+        }
+    }
+}
+
 /// A missing host during suspendable acquisition reports the caller and user iterator.
 #[test]
 fn sum_acquisition_without_host_has_traceback() {

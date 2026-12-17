@@ -16,7 +16,7 @@ use std::mem;
 
 use monty_types::{OsFunctionCall, sleep_duration_saturating};
 use num_traits::ToPrimitive;
-pub(crate) use task::{cancel_reason, create_task, task_call_method, value_to_string};
+pub(crate) use task::{PyTaskImpl, cancel_reason, create_task, task_call_method, value_to_string};
 pub(crate) use wait::wait;
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
-    heap::{DropWithContext, HeapData, HeapReadOutput, HeapReader},
+    heap::{DropWithContext, HeapData, HeapReader},
     heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
@@ -261,16 +261,7 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
                 ExcType::type_error("Task method requires a Task receiver")
             })?;
             defer_drop!(value, vm);
-            match value.ref_id().map(|id| vm.heap.read(id)) {
-                Some(HeapReadOutput::Task(task)) => task_call_method(&task, functions, args, vm),
-                Some(HeapReadOutput::ExternalFuture(f)) if f.get(vm.heap).public_task.is_some() => {
-                    vm.call_public_task(f.id(), functions, args)
-                }
-                _ => {
-                    args.drop_with(vm);
-                    Err(ExcType::type_error("Task method requires a Task receiver"))
-                }
-            }
+            task::call_task(&value.py_value(vm), functions, args, vm)
         }
         AsyncioFunctions::CreateTask => create_task(vm, args).map(CallResult::Value),
         AsyncioFunctions::Gather => gather(vm, args).map(CallResult::Value),
@@ -408,7 +399,7 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } = GatherArgs::from_args(args, vm)?;
     defer_drop_mut!(awaitables, vm);
     defer_drop!(return_exceptions, vm);
-    let return_exceptions = return_exceptions.py_bool(vm)?;
+    let return_exceptions = return_exceptions.py_bool_sync(vm)?;
 
     // Validate every argument before transferring any references to the gather,
     // so an invalid later argument needs no raw-HeapId rollback.
