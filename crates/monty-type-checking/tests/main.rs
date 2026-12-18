@@ -60,7 +60,7 @@ import random
 import sys
 import time
 import tomllib
-from typing import Any, Literal, assert_type
+from typing import Any, Generator, Literal, assert_type
 
 assert_type(sys.platform, Literal['monty'])
 assert_type(asyncio.__all__, list[str])
@@ -101,7 +101,25 @@ for _, group in itertools.groupby([1, 2]):
     assert_type(next(group), int)
 assert_type(next(itertools.tee([1, 2])[0]), int)
 
+def continuation() -> Generator[object, None, int]:
+    yield asyncio.sleep(0)
+    return 1
+
 async def main() -> int:
+    queue: asyncio.Queue[int] = asyncio.Queue(maxsize=1)
+    await queue.put(item=1)
+    async with asyncio.TaskGroup() as group:
+        reader = group.create_task(queue.get())
+    assert_type(reader.result(), int)
+    assert_type(reader.cancel(msg='done'), bool)
+    assert_type(reader.cancelled(), bool)
+    assert_type(queue.maxsize, int)
+    queue.task_done()
+    await queue.join()
+    assert_type(await asyncio.gather(continuation()), list[int])
+    errors = await asyncio.gather(reader, return_exceptions=True)
+    assert_type(errors, list[int | BaseException])
+    assert_type(asyncio.CancelledError('guest'), asyncio.CancelledError)
     task = asyncio.create_task(asyncio.sleep(0, int('1')))
     done, pending = await asyncio.wait({task}, return_when=asyncio.ALL_COMPLETED)
     assert_type(next(iter(done)).result(), int)
@@ -117,6 +135,123 @@ assert_type(asyncio.run(main()), int)
 ";
     let diagnostics = check_concise(code, "supported.py");
     assert_eq!(diagnostics, None);
+}
+
+#[test]
+fn context_managers_and_anyio_preserve_types() {
+    let code = r"
+import asyncio
+import anyio
+from contextlib import asynccontextmanager, closing, contextmanager
+from typing import TYPE_CHECKING, Iterator, assert_type
+
+if TYPE_CHECKING:
+    from typing import AsyncIterator
+
+class Resource:
+    def close(self) -> None: ...
+
+@contextmanager
+def resource() -> Iterator[Resource]:
+    with closing(Resource()) as handle:
+        assert_type(handle, Resource)
+        try:
+            yield handle
+        except GeneratorExit as closed:
+            assert_type(closed, GeneratorExit)
+            raise
+
+@asynccontextmanager
+async def transaction(label: str) -> AsyncIterator[str]:
+    try:
+        yield label
+    finally:
+        with anyio.CancelScope(shield=True) as scope:
+            assert_type(scope.shield, bool)
+            assert_type(await exchange(label), str)
+
+@transaction('child')
+async def child(label: str = 'child', count: int = 1) -> int:
+    return len(label) * count
+
+async def main() -> None:
+    @asynccontextmanager
+    async def unannotated():
+        yield
+
+    with resource() as handle:
+        assert_type(handle, Resource)
+    async with unannotated(), transaction(label='work') as label:
+        assert_type(label, str)
+        async with anyio.create_task_group() as group:
+            assert_type(group.start_soon(child, label, 2), None)
+            start = group.start_soon
+            assert_type(start(child), None)
+            assert_type(group.cancel_scope, anyio.CancelScope)
+            group.cancel_scope.cancel()
+        assert_type(group.cancel_scope.cancel_called, bool)
+        assert_type(group.cancel_scope.cancelled_caught, bool)
+    assert_type(anyio.get_cancelled_exc_class(), type[asyncio.CancelledError])
+
+asyncio.run(main())
+";
+    let stubs = SourceFile::new("async def exchange(label: str) -> str: ...", "host.pyi");
+    let diagnostics = TypeChecker::default()
+        .run(&SourceFile::new(code, "contexts.py"), Some(&stubs), concise())
+        .unwrap()
+        .map(|diagnostics| diagnostics.to_string());
+    assert_eq!(diagnostics, None);
+}
+
+#[test]
+fn context_managers_and_anyio_reject_invalid_calls() {
+    let code = r"
+import anyio
+import contextlib
+from typing import AsyncIterator
+
+@contextlib.asynccontextmanager
+async def transaction(label: str) -> AsyncIterator[int]:
+    yield len(label)
+
+async def child(name: int) -> None: ...
+
+async def main() -> None:
+    async with transaction(1) as value:
+        label: str = value
+    async with anyio.create_task_group() as group:
+        group.start_soon(child, 'bad')
+        group.start_soon(child)
+        group.start_soon(child, name=1)
+        group.start_soon(len, 'bad')
+        group.create_task(child(1))
+        group.cancel_scope.shield = True
+    anyio.CancelScope(shield='bad')
+    anyio.CancelScope(deadline=1)
+    anyio.fail_after(1)
+    contextlib.closing(1)
+    contextlib.asynccontextmanager(child)
+    contextlib.AsyncExitStack()
+    anyio.__all__
+";
+    let diagnostics = check_concise(code, "contexts.py").expect("expected type errors");
+    assert_snapshot!(diagnostics, @r#"
+    contexts.py:13:28: error[invalid-argument-type] Argument is incorrect: Expected `str`, found `Literal[1]`
+    contexts.py:14:22: error[invalid-assignment] Object of type `int` is not assignable to `str`
+    contexts.py:16:33: error[invalid-argument-type] Argument to bound method `_StartSoon.__call__` is incorrect: Expected `int`, found `Literal["bad"]`
+    contexts.py:17:9: error[missing-argument] No argument provided for required parameter `name` of bound method `_StartSoon.__call__`
+    contexts.py:18:33: error[unknown-argument] Argument `name` does not match any known parameter of bound method `_PositionalOnly.__call__`
+    contexts.py:19:26: error[invalid-argument-type] Argument to bound method `_StartSoon.__call__` is incorrect: Expected `(...) -> Coroutine[Any, Any, object]`, found `def len(obj: Sized, /) -> int`
+    contexts.py:20:9: error[missing-attribute] Object of type `_TaskGroup` has no attribute `create_task`
+    contexts.py:21:9: error[invalid-assignment] Cannot assign to read-only property `shield` on object of type `CancelScope`: Attempted assignment to `CancelScope.shield` here
+    contexts.py:22:23: error[invalid-argument-type] Argument to `CancelScope.__init__` is incorrect: Expected `bool`, found `Literal["bad"]`
+    contexts.py:23:23: error[unknown-argument] Argument `deadline` does not match any known parameter of `CancelScope.__init__`
+    contexts.py:24:5: error[missing-attribute] Module `anyio` has no member `fail_after`
+    contexts.py:25:24: error[invalid-argument-type] Argument to function `closing` is incorrect: Argument type `Literal[1]` does not satisfy upper bound `_SupportsClose` of type variable `_C`
+    contexts.py:26:36: error[invalid-argument-type] Argument to function `asynccontextmanager` is incorrect: Expected `(...) -> AsyncIterator[Unknown]`, found `def child(name: int) -> CoroutineType[Any, Any, None]`
+    contexts.py:27:5: error[missing-attribute] Module `contextlib` has no member `AsyncExitStack`
+    contexts.py:28:5: error[missing-attribute] Module `anyio` has no member `__all__`
+    "#);
 }
 
 #[test]
@@ -179,15 +314,21 @@ io.Reader
 
 async def main() -> None:
     await asyncio.gather(CustomAwaitable())
-    await asyncio.gather(return_exceptions=False)
+    await asyncio.gather(unsupported=True)
 
 asyncio.run(main(), debug=True)
 
 frozendict()
 sentinel('missing')
+
+async def invalid(queue: asyncio.Queue[int], group: asyncio.TaskGroup) -> None:
+    await queue.put('wrong')
+    queue.get_nowait()
+    group.create_task(main(), name='unsupported')
+
 raise ImportCycleError()
 ";
-    assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @"
+    assert_snapshot!(check_concise(code, "unsupported.py").expect("expected type errors"), @r#"
     unsupported.py:11:31: error[missing-module-member] Module `typing_extensions` has no member `type_repr`
     unsupported.py:21:21: error[subclass-of-final-class] Class `CustomDialect` cannot inherit from final class `Dialect`
     unsupported.py:22:24: error[subclass-of-final-class] Class `CustomDictReader` cannot inherit from final class `DictReader`
@@ -206,13 +347,16 @@ raise ImportCycleError()
     unsupported.py:36:1: error[missing-attribute] Module `io` has no member `FileIO`
     unsupported.py:37:1: error[missing-attribute] Module `io` has no member `IncrementalNewlineDecoder`
     unsupported.py:38:1: error[missing-attribute] Module `io` has no member `Reader`
-    unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
-    unsupported.py:42:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
+    unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown] | Generator[Any, Any, Unknown]`, found `CustomAwaitable`
+    unsupported.py:42:11: error[no-matching-overload] No overload of function `gather` matches arguments
     unsupported.py:44:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
     unsupported.py:46:1: error[unresolved-reference] Name `frozendict` used when not defined
     unsupported.py:47:1: error[unresolved-reference] Name `sentinel` used when not defined
-    unsupported.py:48:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
-    ");
+    unsupported.py:50:21: error[invalid-argument-type] Argument to bound method `Queue.put` is incorrect: Expected `int`, found `Literal["wrong"]`
+    unsupported.py:51:5: error[missing-attribute] Object of type `Queue[int]` has no attribute `get_nowait`
+    unsupported.py:52:31: error[unknown-argument] Argument `name` does not match any known parameter of bound method `TaskGroup.create_task`
+    unsupported.py:54:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
+    "#);
 }
 
 #[test]

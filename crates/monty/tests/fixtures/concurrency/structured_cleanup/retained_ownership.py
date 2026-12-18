@@ -2,29 +2,38 @@
 # ruff: noqa: F821
 
 
-async def parent_body(state, task, mode):
-    async with Timebox(state, task, 50) as outer:
-        outer.defer('outer-last', token)
-        try:
-            async with Timebox(state, task, 25) as inner:
-                inner.defer('inner-last', token)
-                await inner.operation(['gate'])
-            await outer.operation(['after-inner'])
-        except ValueError as error:
-            assert str(error) == 'FIRST'
-        async with Timebox(state, task, 10) as fresh:
-            fresh.defer('fresh-last', token)
-            if stage == 'new-scope':
-                global saved_events
-                saved_events = state['events'][:]
-                host()
-            try:
-                await fresh.spawn(token, token)
-                assert False, 'cancelled ownership admitted a child'
-            except ValueError as error:
-                assert str(error) == 'scope-closed:S2'
-            await fresh.operation(['fresh-body'])
-        return 'returned'
+def parent_body(state, task, mode):
+    return Timebox(state, task, 50).run(outer_work, mode)
+
+
+def outer_work(outer, mode):
+    outer.defer('outer-last', token)
+    try:
+        yield from Timebox(outer.state, outer.task, 25).run(inner_work, mode)
+        yield from outer.operation(['after-inner'])
+    except ValueError as error:
+        assert str(error) == 'FIRST'
+    yield from Timebox(outer.state, outer.task, 10).run(fresh_work, mode)
+    return 'returned'
+
+
+def inner_work(inner, mode):
+    inner.defer('inner-last', token)
+    yield from inner.operation(['gate'])
+
+
+def fresh_work(fresh, mode):
+    fresh.defer('fresh-last', token)
+    if stage == 'new-scope':
+        global saved_events
+        saved_events = state['events'][:]
+        host()
+    try:
+        yield from fresh.spawn(token, token)
+        assert False, 'cancelled ownership admitted a child'
+    except ValueError as error:
+        assert str(error) == 'scope-closed:S2'
+    yield from fresh.operation(['fresh-body'])
 
 
 def enter_fresh_scope():

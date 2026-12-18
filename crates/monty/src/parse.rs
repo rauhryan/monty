@@ -261,19 +261,7 @@ pub(crate) fn parse_module_with_filename_id(
         .map(Ranged::start)
         .collect();
     let mut parser = Parser::new(code, filename_id, interner, class_keyword_offsets, future_annotations);
-    let mut body = parsed.into_syntax().body;
-    // A reserved compiler directive, only as the first module statement.
-    // It is not a stdlib import and never binds a guest value.
-    if let Some(Stmt::ImportFrom(import)) = body.first()
-        && import.level == 0
-        && import.module.as_ref().is_some_and(|m| m.as_str() == "__monty_host__")
-        && import.names.len() == 1
-        && import.names[0].name.id.as_str() == "host_coroutines"
-        && import.names[0].asname.is_none()
-    {
-        parser.host_coroutines = true;
-        body.remove(0);
-    }
+    let body = parsed.into_syntax().body;
     let nodes = parser.parse_statements(body)?;
     Ok(ParsedModule {
         nodes,
@@ -445,9 +433,7 @@ pub struct Parser<'a, 'i> {
     generator_scope: Option<bool>,
     comprehension_kind: Option<&'static str>,
     in_generator_expression: bool,
-    /// Explicit compiler dialect, separate from asyncio.
-    host_coroutines: bool,
-    /// Whether the current lexical function is async, in either execution mode.
+    /// Whether the current lexical function is async.
     async_body: bool,
     /// Ascending source offsets of every `class` keyword, taken from the lexer.
     ///
@@ -522,7 +508,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             generator_scope: None,
             comprehension_kind: None,
             in_generator_expression: false,
-            host_coroutines: false,
             async_body: false,
             class_keyword_offsets,
             future_imports: FutureImports {
@@ -1072,7 +1057,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let position = self.convert_range(range);
                 if level == 0 && module.as_ref().is_some_and(|m| m.as_str() == "__monty_host__") {
                     return Err(ParseError::syntax(
-                        "host_coroutines must be the first module statement without aliases",
+                        "__monty_host__ is no longer supported. Use ordinary async functions or generators",
                         position,
                     ));
                 }
@@ -1247,13 +1232,9 @@ impl<'a, 'i> Parser<'a, 'i> {
         let outer_scope = self.generator_scope.replace(false);
         let outer_async_body = self.async_body;
         self.async_body = function.is_async;
-        if function.is_async {
-            self.generator_scope = Some(self.host_coroutines);
-        }
         let body = self.in_qualname_scope(name.name_id, true, |parser| parser.parse_statements(function.body))?;
         let is_generator = self.generator_scope.unwrap_or(false);
         self.generator_scope = outer_scope;
-        let is_async = function.is_async && !self.host_coroutines;
         self.async_body = outer_async_body;
 
         Ok((
@@ -1261,7 +1242,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 name,
                 signature,
                 body,
-                is_async,
+                is_async: function.is_async,
                 is_generator,
                 annotate,
                 is_annotate: false,
@@ -2242,30 +2223,11 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(a.range),
                     ));
                 }
-                if self.host_coroutines && (!self.async_body || self.generator_scope.is_none()) {
-                    return Err(ParseError::syntax(
-                        "host await requires an async def body; comprehensions and lambdas are unsupported",
-                        self.convert_range(a.range),
-                    ));
-                }
                 let value = self.parse_expression(*a.value)?;
-                Ok(ExprLoc::new(
-                    self.convert_range(a.range),
-                    if self.host_coroutines && self.async_body {
-                        Expr::YieldFrom(Box::new(value))
-                    } else {
-                        Expr::Await(Box::new(value))
-                    },
-                ))
+                Ok(ExprLoc::new(self.convert_range(a.range), Expr::Await(Box::new(value))))
             }
             AstExpr::Yield(y) => {
                 let position = self.convert_range(y.range);
-                if self.host_coroutines && self.async_body {
-                    return Err(ParseError::syntax(
-                        "async generators are unsupported in the host dialect",
-                        position,
-                    ));
-                }
                 let Some(seen) = &mut self.generator_scope else {
                     return Err(ParseError::syntax(
                         self.comprehension_kind.map_or_else(

@@ -401,33 +401,26 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(return_exceptions, vm);
     let return_exceptions = return_exceptions.py_bool_sync(vm)?;
 
-    // Validate every argument before transferring any references to the gather,
-    // so an invalid later argument needs no raw-HeapId rollback.
-    for arg in awaitables.iter() {
-        if !matches!(
-            arg,
-            Value::Ref(id)
-                if matches!(
-                    vm.heap.get(*id),
-                    HeapData::Coroutine(_)
-                        | HeapData::ExternalFuture(_)
-                        | HeapData::GatherFuture(_)
-                        | HeapData::Task(_)
-                        | HeapData::WaitFuture(_)
-                )
-        ) {
-            return Err(ExcType::type_error(
-                "An asyncio.Future, a coroutine or an awaitable is required",
-            ));
-        }
-    }
-
-    // Keep the vector guarded through every fallible bridge compilation. Each
-    // replacement transfers exactly one owned reference into a VM coroutine.
+    // Keep every argument guarded until validation and bridge compilation
+    // succeed. Wrapping a generator does not start it or run guest code.
     for arg in awaitables.iter_mut() {
-        if matches!(arg, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Generator(_))) {
-            let continuation = mem::replace(arg, Value::None);
-            *arg = vm.host_continuation_coroutine(continuation)?;
+        match arg.ref_id().map(|id| vm.heap.get(id)) {
+            Some(
+                HeapData::Coroutine(_)
+                | HeapData::ExternalFuture(_)
+                | HeapData::GatherFuture(_)
+                | HeapData::Task(_)
+                | HeapData::WaitFuture(_),
+            ) => {}
+            Some(HeapData::Generator(_)) => {
+                let continuation = mem::replace(arg, Value::None);
+                *arg = vm.frozen_awaitable(FrozenFunction::HostContinuation, vec![continuation], false)?;
+            }
+            _ => {
+                return Err(ExcType::type_error(
+                    "An asyncio.Future, a coroutine or an awaitable is required",
+                ));
+            }
         }
     }
 

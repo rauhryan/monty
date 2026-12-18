@@ -1,10 +1,4 @@
-from __monty_host__ import host_coroutines
-
 import asyncio
-
-
-def request(label):
-    return (yield exchange(label))
 
 
 async def blocked(q, value, put):
@@ -14,7 +8,7 @@ async def blocked(q, value, put):
         else:
             await asyncio._queue_get(q)
     finally:
-        await request('cleanup')
+        await exchange('cleanup')
 
 
 async def parent():
@@ -27,12 +21,12 @@ async def parent():
         scope.spawn(blocked(q, cycle, True))
         scope.spawn(blocked(empty, cycle, False))
         try:
-            await request('body')
+            await exchange('body')
         except asyncio.CancelledError:
             pass
     assert await asyncio._queue_get(q) is cycle
     q = empty = cycle = scope = None
-    await request('parent-cleanup')
+    await exchange('parent-cleanup')
 
 
-parent()._native1()
+asyncio.run(parent())

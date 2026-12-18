@@ -617,7 +617,7 @@ pub enum Opcode {
     /// The sent value replaces TOS when execution resumes.
     Yield = 130,
     /// Host context call: 0 enter, 1 normal exit, 2 exceptional exit.
-    /// Returns a generator, awaited by a subsequent delegated Yield.
+    /// The following Await instruction awaits the method result.
     HostContext = 131,
     /// `raise exc from cause`: stack `[exc, cause] -> []`. The cause becomes the
     /// raised exception's `__cause__` and suppresses its `__context__`.

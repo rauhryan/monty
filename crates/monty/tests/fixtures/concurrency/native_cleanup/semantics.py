@@ -1,11 +1,10 @@
-from __monty_host__ import host_coroutines
 import json
 
 TRACE = []
 
 
-def native_operation(label):
-    return json.loads((yield exchange(json.dumps({'phase': label, 'trace': TRACE}))))
+async def native_operation(label):
+    return json.loads(await exchange(json.dumps({'phase': label, 'trace': TRACE})))
 
 
 class Resource:

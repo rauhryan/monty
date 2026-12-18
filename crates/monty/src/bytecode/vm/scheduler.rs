@@ -112,8 +112,9 @@ pub(crate) struct Task {
     /// Root normal-return shutdown barrier; separate from physical disposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_shutdown: Option<HeapId>,
+    /// Only a failing run with children to drain retains its error here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_shutdown_error: Option<RunError>,
+    pub root_shutdown_error: Option<Box<RunError>>,
     /// Exact frame installed by the public run call, independent of sync wrappers.
     /// Older producers did not record a run boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,7 +141,7 @@ pub(crate) struct Task {
     state: TaskState,
     /// First cancellation cause, independent of guest exceptions and physical disposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native_cancel: Option<NativeCancellation>,
+    pub native_cancel: Option<Box<NativeCancellation>>,
     /// Lexical cleanup owns the suspended wait; persisted, never guessed from names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_protected: bool,
@@ -223,7 +224,9 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
         self.child_cancel_signal.take().drop_with(heap);
         self.gather_errors.drain(..).drop_with(heap);
         self.state.drop_with(heap);
-        self.root_shutdown_error.take().drop_with(heap);
+        if let Some(error) = self.root_shutdown_error.take() {
+            (*error).drop_with(heap);
+        }
         for id in self
             .children
             .drain(..)

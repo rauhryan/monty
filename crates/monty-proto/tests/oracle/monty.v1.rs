@@ -991,7 +991,7 @@ pub struct ResumeFutures {
     /// The arena every `return_value` indexes.
     #[prost(message, optional, tag = "2")]
     pub values: ::core::option::Option<Arena>,
-    /// Experimental opt-in single native task cancellation; absent preserves ordinary semantics.
+    /// Cancel the suspended run before applying replies. The first reason wins, including an empty string.
     /// Requires Configure.protocol_version >= 8 for catchable policy7 diagnostics; no downgrade.
     /// Cancellation-capable parents must not downgrade to a worker serving only version 6 or below.
     /// Presence matters: an empty string is a cancellation reason, not absence.

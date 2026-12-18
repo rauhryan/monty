@@ -11,7 +11,7 @@ fn ownership_queue_scope_records_and_abandonment() {
     for host_cancel in [false, true] {
         let mut repl = scoped_repl("queues.py");
         let definitions =
-            include_str!("../fixtures/concurrency/private_queues/ownership.py").replace("parent()._native1()", "");
+            include_str!("../fixtures/concurrency/private_queues/ownership.py").replace("asyncio.run(parent())", "");
         repl.feed_run(
             &definitions,
             vec![("exchange".into(), MontyObject::function("exchange", None))],
@@ -22,7 +22,7 @@ fn ownership_queue_scope_records_and_abandonment() {
         let baseline = repl.heap.entry_count();
         for _ in 0..24 {
             let mut progress = repl
-                .feed_start("parent()._native1()", vec![], PrintWriter::Disabled)
+                .feed_start("asyncio.run(parent())", vec![], PrintWriter::Disabled)
                 .unwrap();
             let mut first = true;
             let mut saw_parent = false;

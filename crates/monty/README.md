@@ -149,6 +149,25 @@ The built-in `errno` module provides 134 Linux error-number names and the `error
 Its constants and aliases are identical on Linux, macOS, and Windows; importing it requires no host handler.
 The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `ENOTSUP` for 95.
 
+### Cancelling a suspended REPL run
+
+At `ReplProgress::ResolveFutures`, call `resume_native(results, Some(reason), print)` to cancel the run.
+The first reason survives snapshots, even when it is empty.
+Monty applies cancellation before the replies in the batch.
+Keep answering [protected cleanup calls](../../docs/limitations/asyncio.md#host-cancellation-and-protected-cleanup)
+until the run ends.
+Calling `resume(results, print)` adds no cancellation request.
+
+Call `validate_results(&results)` first to reject unknown IDs and pending-future replies without consuming the suspension.
+Use the call IDs Monty issued for this run.
+The first reply wins, and Monty ignores later replies to settled or revoked calls.
+This rule does not cover caller-assigned IDs from `ExtFunctionResult::Future` or deduplicate effects across executions.
+
+Even if the guest catches `asyncio.CancelledError` and returns, the terminal dictionary records
+`status`, `reason`, `value`, `error`, `interrupted_error` and `value_export_error`.
+An uncaught signal or later guest failure appears in `error`.
+If cancellation interrupted a guest error, `interrupted_error` contains a bounded summary.
+
 ## Other pieces
 
 - `MontyRepl` — a REPL-style interface: feed code snippet by snippet with state persisting between snippets.
@@ -188,32 +207,3 @@ The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `
 ## License
 
 MIT
-
-### Experimental native cancellation
-
-`ReplResolveFutures::resume_native(results, cancel, print)` is an experimental native cancellation entry.
-An optional first host cause persists through snapshots and remains cancelled after guest catch-and-return.
-The terminal value is a dictionary with `status`, `reason`, `value`, `error`, `interrupted_error`, and `value_export_error`; ordinary `resume` behavior without a host request is unchanged.
-Compiler-owned finally and async-exit ranges protect yielding cleanup.
-Deferred cancellation is delivered at the outermost cleanup continuation before ordinary body work.
-On this experimental native route, delivery can interrupt an unresolved guest error; its bounded metadata is retained in `interrupted_error`.
-Exception handlers may match the delivered `asyncio.CancelledError`; an uncaught signal or a later guest failure appears in `error`.
-An active selector continuation is abandoned at delivery; required context exit consumes its suppression result before cancellation delivery.
-Blocking synchronous I/O and nonterminating cleanup remain outside the delivery guarantee.
-See [asyncio limitations](../../docs/limitations/asyncio.md) for the supported concurrency and cancellation behavior.
-
-
-The experimental `ReplResolveFutures::validate_results` checks a full settlement
-batch by reference before a transport transfers its suspension to `resume_native`.
-An unknown ID or a pending-future outcome is rejected without consuming the
-borrowed checkpoint. New executions ignore duplicate and late replies using a
-monotonic host-call range; first settlement wins, including within a batch.
-Owned-child host cancellation runs before same-batch replies and preserves
-protected cleanup operations. Gather descendants retain separate lifetime links,
-including after first-error delivery; the enclosing scope drains them before
-parent cleanup. These APIs remain experimental.
-
-The concurrent-I/O settlement contract uses the call IDs issued by the runtime
-and acknowledges those same IDs. Caller-assigned `ExtFunctionResult::Future`
-IDs from the lower-level legacy API are outside this proof. IDs are scoped to
-one execution, not a cross-execution deduplication journal.

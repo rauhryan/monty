@@ -48,7 +48,7 @@ def add_task(state, owner, label, mode):
     state['tasks'][task_id] = task
     if owner is not None:
         state['scopes'][owner]['children'].append(task_id)
-    task['generator'] = adapt(parent_body(state, task, mode) if owner is None else child_body(state, task, mode))
+    task['generator'] = parent_body(state, task, mode) if owner is None else child_body(state, task, mode)
     state['events'].append(['task', task_id, owner])
     return task_id
 

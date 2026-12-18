@@ -2,7 +2,7 @@
 
 `import anyio` provides a supplied subset rather than the upstream AnyIO distribution.
 Use the supported [asyncio entry](asyncio.md#module-surface); `anyio.run` is absent.
-No AnyIO type-checker stubs are supplied.
+The type checker includes stubs for this subset.
 
 ## Task-group restrictions
 
@@ -33,7 +33,10 @@ Scope flags describe its own cancellation request and actual own-signal suppress
 A caught cancellation followed by normal scope exit does not set `cancelled_caught`.
 Ordinary errors, even identically worded errors, are not suppressed.
 
-Guest cancellation repeats at awaits, host function admission and task activation while its source scope is active.
+Guest cancellation repeats at scheduler waits, host function admission and task activation while its source scope is active.
+Directly awaiting a coroutine enters its body in the same task.
+It can run synchronous code and install cleanup before the first checkpoint, such as `await asyncio.sleep(0)`.
+Awaiting a task handle is a checkpoint even if its result is ready.
 A lexical shield masks ancestor guest scopes, including inherited group ancestry, but never its own cancellation.
 Group children inherit ancestry through the group scope, excluding temporary scopes entered later by their owner.
 Native Tasks inherit the creator's current ancestry; ending an inherited shield wakes newly cancellable blocked waits.

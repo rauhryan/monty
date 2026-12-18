@@ -316,9 +316,6 @@ pub struct Compiler<'a, 'i> {
 
     /// Settings for this scope and its nested compilers.
     flags: ScopeFlags,
-
-    /// Native coroutine bodies await async context methods instead of yielding delegation.
-    native_async: bool,
 }
 
 /// Scope-level permission for `await` expressions.
@@ -569,7 +566,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
             frame_locals,
             comp_slots: Vec::new(),
             flags,
-            native_async: false,
         }
     }
 
@@ -670,7 +666,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
         };
         let flags = ScopeFlags { await_scope, ..flags };
         let mut compiler = Compiler::new(interns, false, num_locals, flags);
-        compiler.native_async = func_def.is_async;
         // Parameters, and the cells captured parameters live in, are named up
         // front: a body that never mentions one still reports it from `locals()`.
         let param_names: Vec<StringId> = func_def.signature.param_names().collect();
@@ -4160,7 +4155,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         region.add_entries(body_end, &mut self.code, handler_start, HandlerKind::Consuming)
     }
 
-    /// Await context methods with the enclosing function's execution protocol.
+    /// Await async context methods and protect the exit while it suspends.
     fn emit_context_call(&mut self, opcode: Opcode, is_async: bool) -> Result<(), CompileError> {
         if is_async {
             let mode = match opcode {
@@ -4171,11 +4166,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             };
             let start = self.code.current_offset();
             self.code.emit_u8(Opcode::HostContext, mode)?;
-            if self.native_async {
-                self.code.emit(Opcode::Await)?;
-            } else {
-                self.code.emit_u8(Opcode::Yield, 1)?;
-            }
+            self.code.emit(Opcode::Await)?;
             if mode != 0 {
                 self.code.mark_native_cleanup_entry(start);
                 self.code.mark_native_cleanup(start);

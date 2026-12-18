@@ -45,8 +45,7 @@ class and method decorators (including `property`, `classmethod`, and `staticmet
 `type(obj)`/`isinstance(obj, Foo)`, and the 3-arg
 `type()` constructor. The `__enter__`/`__exit__` divergences are in
 [with.md](with.md).
-Class-only `__aenter__`/`__aexit__` dispatch is available in the explicit
-[host coroutine dialect](asyncio.md#experimental-host-coroutine-dialect).
+See [asyncio](asyncio.md) for class-level `__aenter__` and `__aexit__` dispatch with `async with`.
 
 Classes can inherit from other classes and from `object`, singly or with
 multiple bases. The MRO is CPython's C3 linearisation (`__mro__`, `mro()`,

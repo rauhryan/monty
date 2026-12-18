@@ -58,7 +58,7 @@ pub(crate) enum CallResult {
         throwing: bool,
         default: Option<Value>,
     },
-    /// Experimental native entry: yields in this generator/delegates await futures.
+    /// Run a generator and its delegates on the current task, awaiting yielded futures.
     NativeGenerator(Value),
     /// Explicit synchronous generator cleanup.
     CloseGenerator(Value),
@@ -862,12 +862,6 @@ impl<'h> VM<'h> {
 
         let coroutine = Coroutine::new(func_id, namespace, None);
         CallResult::Value(Value::allocate(coroutine, self.heap))
-    }
-
-    /// Build a snapshot-owned scheduler coroutine for a durable continuation.
-    /// Compilation is fallible; the argument remains guarded until publication.
-    pub(crate) fn host_continuation_coroutine(&mut self, continuation: Value) -> RunResult<Value> {
-        self.frozen_awaitable(FrozenFunction::HostContinuation, vec![continuation], false)
     }
 
     /// Frozen awaitables retain all arguments in the serialized heap.

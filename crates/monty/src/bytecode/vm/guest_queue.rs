@@ -112,12 +112,7 @@ impl VM<'_> {
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
             unreachable!()
         };
-        if future.get(self.heap).queue.is_some() {
-            return Err(ExcType::type_error("queue tokens are not awaitable"));
-        }
-        let Some(op) = &future.get(self.heap).queue_op else {
-            return Ok(());
-        };
+        let op = future.get(self.heap).queue_op.as_ref().expect("queue operation");
         if op.started {
             return Err(ExcType::value_error("queue operations may only be awaited once"));
         }
@@ -143,17 +138,6 @@ impl VM<'_> {
         self.heap.inc_ref(id); // survives wake until task activation
         self.scheduler.get_task_mut(*task).pending_queue = Some(id);
         Ok(())
-    }
-
-    /// Called after the task becomes blocked; never wake a still-running await.
-    pub(super) fn wake_queue_operation(&mut self, id: HeapId) {
-        let queue = match self.heap.get(id) {
-            HeapData::ExternalFuture(f) => f.queue_op.as_ref().and_then(|op| op.queue),
-            _ => None,
-        };
-        if let Some(queue) = queue {
-            self.scheduler.pump_queue(queue, self.heap);
-        }
     }
 
     /// Revoke a waiter or ready reservation before injecting cancellation.

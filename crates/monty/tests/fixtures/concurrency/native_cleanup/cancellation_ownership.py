@@ -1,12 +1,11 @@
-from __monty_host__ import host_coroutines
 import asyncio
 import json
 
 TRACE = []
 
 
-def operation(name):
-    return json.loads((yield exchange(json.dumps({'phase': name}))))
+async def operation(name):
+    return json.loads(await exchange(json.dumps({'phase': name})))
 
 
 async def cancellation_body():

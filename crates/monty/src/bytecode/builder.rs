@@ -31,7 +31,7 @@ pub struct CodeBuilder {
     /// Exception handler entries.
     exception_table: Vec<ExceptionEntry>,
 
-    /// Lexical cleanup ownership for experimental native cancellation.
+    /// Lexical cleanup regions protected during host cancellation.
     native_cleanup: Vec<(u32, u32)>,
     native_cleanup_entries: Vec<u32>,
     native_matching: Vec<(u32, u32, u16)>,

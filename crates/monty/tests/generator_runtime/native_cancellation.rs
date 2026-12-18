@@ -7,11 +7,13 @@ use monty_types::{ExcType, ExtFunctionResult, MontyException, MontyObject, Print
 
 use super::support::{checked_run, new_repl};
 
-/// The scheduler runs host-dialect generators on task frames.
 /// Both original and loaded graphs reclaim aliases/cycles before heap teardown.
 #[test]
-fn host_coroutine_cleanup_releases_aliases_and_cycles() {
-    let definitions = include_str!("../fixtures/concurrency/native_cleanup/semantics.py");
+fn async_cleanup_releases_aliases_and_cycles() {
+    let definitions = concat!(
+        "import asyncio\n",
+        include_str!("../fixtures/concurrency/native_cleanup/semantics.py")
+    );
     let mut repl = new_repl();
     repl.feed_run(
         definitions,
@@ -21,7 +23,7 @@ fn host_coroutine_cleanup_releases_aliases_and_cycles() {
     .unwrap();
     let baseline = repl.heap_entry_count();
     let mut progress = repl
-        .feed_start("semantic_body()._native1()", vec![], PrintWriter::Stdout)
+        .feed_start("asyncio.run(semantic_body())", vec![], PrintWriter::Stdout)
         .unwrap();
     for phase in ["read", "audit", "close"] {
         let call = progress.into_function_call().unwrap();
@@ -76,7 +78,7 @@ fn host_coroutine_cleanup_releases_aliases_and_cycles() {
 
 /// Opt-in yields must not change ordinary send, delegation or asyncio await.
 #[test]
-fn host_coroutines_require_explicit_native_entry() {
+fn generator_entry_preserves_ordinary_iteration() {
     checked_run(
         r#"
 import asyncio
@@ -112,25 +114,26 @@ None
 /// Distinct upstream tasks own native generator chains; reversed host results
 /// wake the right chain without a Python ready queue or trampoline.
 #[test]
-fn gather_routes_reversed_replies_to_host_coroutines() {
+fn gather_routes_reversed_replies_to_delegating_generators() {
     let mut repl = new_repl();
     repl.feed_run(
-        "from __monty_host__ import host_coroutines\ndef request(label):\n    return (yield exchange(label))\nasync def body(label):\n    return await request(label)",
+        r"
+import asyncio
+
+def request(label):
+    return (yield exchange(label))
+
+def body(label):
+    return (yield from request(label))
+",
         vec![("exchange".into(), MontyObject::function("exchange", None))],
-        PrintWriter::Stdout,
-    ).unwrap();
-    // This feed has ordinary async semantics; the host-mode bodies above keep
-    // their compiled identity. Both share the same intern table and heap.
-    repl.feed_run(
-        "import asyncio\nasync def wrapper(label):\n    return body(label)._native1()",
-        vec![],
         PrintWriter::Stdout,
     )
     .unwrap();
     let baseline = repl.heap_entry_count();
     let mut progress = repl
         .feed_start(
-            "await asyncio.gather(wrapper('A'), wrapper('B'))",
+            "await asyncio.gather(body('A'), body('B'))",
             vec![],
             PrintWriter::Stdout,
         )
@@ -225,11 +228,8 @@ fn caught_cancellation_releases_diagnostic_owners() {
         for restoring in [false, true] {
             let mut repl = new_repl();
             repl.feed_run(
-                r"from __monty_host__ import host_coroutines
-import asyncio
+                r"import asyncio
 TRACE = []
-def operation(name):
-    return (yield exchange(name))
 async def catch_cancellation(mode):
     token = []
     token.append(token)
@@ -240,11 +240,11 @@ async def catch_cancellation(mode):
             raise original
         finally:
             assert original is alias
-            await operation('cleanup')
+            await exchange('cleanup')
             assert original is alias
     except asyncio.CancelledError as signal:
         assert str(signal) == ''
-        await operation('recovery')
+        await exchange('recovery')
         if mode == 'unsupported':
             return TypeError(token)
         if mode == 'partial':
@@ -258,7 +258,7 @@ async def catch_cancellation(mode):
             let baseline = repl.heap_entry_count();
             let mut progress = repl
                 .feed_start(
-                    &format!("catch_cancellation('{mode}')._native1()"),
+                    &format!("asyncio.run(catch_cancellation('{mode}'))"),
                     vec![],
                     PrintWriter::Stdout,
                 )
@@ -339,7 +339,7 @@ fn cancelled_cleanup_live_ownership() {
     .unwrap();
     let baseline = repl.heap_entry_count();
     let mut progress = repl
-        .feed_start("cancellation_body()._native1()", vec![], PrintWriter::Stdout)
+        .feed_start("asyncio.run(cancellation_body())", vec![], PrintWriter::Stdout)
         .unwrap();
     for (phase, trace) in [
         ("body", "[]"),
@@ -420,7 +420,7 @@ fn cleanup_exit_pending_owner_census() {
         let baseline = repl.heap_entry_count();
         let mut progress = repl
             .feed_start(
-                &format!("cleanup_exit_entry('{mode}')._native1()"),
+                &format!("asyncio.run(cleanup_exit_entry('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -502,11 +502,11 @@ fn cancellation_dispatch_owner_census() {
     for mode in ["error", "cleanup_error"] {
         let mut repl = new_repl();
         repl.feed_run(
-            r"from __monty_host__ import host_coroutines
+            r"import asyncio
 import json
 TRACE = []
-def operation(name):
-    return json.loads((yield exchange(json.dumps({'phase': name}))))
+async def operation(name):
+    return json.loads(await exchange(json.dumps({'phase': name})))
 def choose():
     TRACE.append('FORBIDDEN-match')
     return TypeError
@@ -540,7 +540,7 @@ async def cleanup_exit_entry(mode):
         let baseline = repl.heap_entry_count();
         let mut progress = repl
             .feed_start(
-                &format!("cleanup_exit_entry('{mode}')._native1()"),
+                &format!("asyncio.run(cleanup_exit_entry('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -615,12 +615,11 @@ fn cancellation_active_selector_owner_census() {
     ] {
         let mut repl = new_repl();
         repl.feed_run(
-            r"from __monty_host__ import host_coroutines
+            r"import asyncio
 import json
-import asyncio
 TRACE = []
-def operation(name):
-    return json.loads((yield exchange(json.dumps({'phase': name}))))
+async def operation(name):
+    return json.loads(await exchange(json.dumps({'phase': name})))
 async def choose(mode):
     try:
         if mode != 'implicit':
@@ -658,7 +657,7 @@ async def cleanup_exit_entry(mode):
         let baseline = repl.heap_entry_count();
         let mut progress = repl
             .feed_start(
-                &format!("cleanup_exit_entry('{mode}')._native1()"),
+                &format!("asyncio.run(cleanup_exit_entry('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -758,7 +757,7 @@ fn check_cancellation_export(mode: &str) {
         let baseline = repl.heap_entry_count();
         let mut progress = Some(
             repl.feed_start(
-                &format!("cancel_during_cleanup('{mode}')._native1()"),
+                &format!("asyncio.run(cancel_during_cleanup('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )

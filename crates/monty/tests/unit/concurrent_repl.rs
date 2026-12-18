@@ -4,12 +4,8 @@ use crate::{Dump, Session, SessionRef, dump};
 
 pub(super) fn scoped_repl(name: &str) -> MontyRepl {
     let mut repl = MontyRepl::new(name, ResourceTracker::default(), CompileOptions::default());
-    for source in [
-        include_str!("../fixtures/concurrency/concurrent_io/wrappers.py"),
-        include_str!("../fixtures/concurrency/concurrent_io/scope.py"),
-    ] {
-        repl.feed_run(source, vec![], PrintWriter::Disabled).unwrap();
-    }
+    let source = include_str!("../fixtures/concurrency/concurrent_io/scope.py");
+    repl.feed_run(source, vec![], PrintWriter::Disabled).unwrap();
     repl
 }
 
@@ -52,7 +48,21 @@ pub(super) fn probe_pending(mut progress: ReplProgress, probe: impl FnOnce(&mut 
 
 #[test]
 fn completed_children_release_scheduler_records() {
-    let source = "from __monty_host__ import host_coroutines\ndef request(label):\n    return (yield exchange(label))\nasync def operation():\n    cycle = []\n    cycle.append(cycle)\n    return await request('child')\nasync def parent():\n    for index in range(24):\n        async with Scope():\n            handle = asyncio._spawn(child(operation()))\n            await handle\n            await request('pulse')\nparent()._native1()";
+    let source = r"
+async def operation():
+    cycle = []
+    cycle.append(cycle)
+    return await exchange('child')
+
+async def parent():
+    for index in range(24):
+        async with Scope():
+            handle = asyncio._spawn(operation())
+            await handle
+            await exchange('pulse')
+
+asyncio.run(parent())
+";
     let mut progress = start_scoped("records.py", source);
     for turn in 0..48 {
         let ReplProgress::FunctionCall(call) = progress else {
@@ -81,7 +91,7 @@ fn child_host_cancel_records() {
     for _ in 0..24 {
         let source = include_str!("../fixtures/concurrency/concurrent_io/host_cancel.py").replace(
             "    return json.dumps(",
-            "    await request('pulse')\n    return json.dumps(",
+            "    await exchange('pulse')\n    return json.dumps(",
         );
         let mut progress = start_scoped("records.py", &source);
         let mut first = true;
@@ -195,12 +205,9 @@ fn child_join_delivery() {
 #[test]
 fn cancellation_uses_saved_task_exception_instead_of_parked_stack() {
     // Literal diagnostic is ORIGINAL, never the different handled PARKED.
-    let source = r"from __monty_host__ import host_coroutines
-from asyncio import CancelledError
-def operation():
-    return (yield exchange('selector'))
+    let source = r"import asyncio
 async def choose():
-    await operation()
+    await exchange('selector')
     return TypeError
 async def body():
     try:
@@ -213,7 +220,7 @@ async def body():
 async def entry():
     try:
         return await body()
-    except CancelledError as error:
+    except asyncio.CancelledError as error:
         assert str(error) == 'FIRST'
         return 'caught'
 ";
@@ -228,7 +235,7 @@ async def entry():
         #[cfg(feature = "ref-count-return")]
         let baseline = repl.heap_entry_count();
         let progress = repl
-            .feed_start("entry()._native1()", vec![], PrintWriter::Disabled)
+            .feed_start("asyncio.run(entry())", vec![], PrintWriter::Disabled)
             .unwrap()
             .into_function_call()
             .unwrap()

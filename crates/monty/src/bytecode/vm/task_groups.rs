@@ -81,7 +81,7 @@ impl VM<'_> {
 
     pub(super) fn root_error_shutdown(&mut self, error: RunError) -> RunResult<()> {
         let owner = self.scheduler.current_task_id().expect("run owner");
-        self.scheduler.get_task_mut(owner).root_shutdown_error = Some(error);
+        self.scheduler.get_task_mut(owner).root_shutdown_error = Some(Box::new(error));
         let result = self.root_shutdown_return().expect("root obligations");
         match result? {
             super::AwaitResult::Yield(_) => {
@@ -113,7 +113,7 @@ impl VM<'_> {
             let result = if let Some(error) = self.scheduler.get_task_mut(owner).root_shutdown_error.take() {
                 self.scheduler.get_task_mut(owner).root_shutdown.take();
                 Value::Ref(id).drop_with(self);
-                Err(error)
+                Err(*error)
             } else {
                 Ok(Value::None)
             };

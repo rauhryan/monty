@@ -4598,7 +4598,7 @@ fn protocol_native_cancel_subprocess_preserves_presence() {
         child.send(pb::client_request::Kind::Configure(configure()));
         assert!(matches!(child.recv(), pb::worker_event::Kind::Ok(_)));
         let (_, event) = child.feed_with(
-            "from __monty_host__ import host_coroutines\nimport asyncio\ndef body():\n    try:\n        return (yield f())\n    except Exception:\n        return 'wrong handler'\n    except asyncio.CancelledError as error:\n        return str(error)\nbody()._native1()",
+            "import asyncio\nasync def body():\n    try:\n        return await f()\n    except Exception:\n        return 'wrong handler'\n    except asyncio.CancelledError as error:\n        return str(error)\nasyncio.run(body())",
             NamedValues::from(vec![("f".to_owned(), MontyObject::function("f".to_owned(), None))]),
         );
         let pb::worker_event::Kind::FunctionCall(call) = event else {

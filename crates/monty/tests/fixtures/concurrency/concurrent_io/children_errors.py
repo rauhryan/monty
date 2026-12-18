@@ -1,15 +1,11 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
 
 TRACE = []
 
 
-def request(label):
-    return (yield exchange(label))
-
-
 async def operation(label):
-    await request(label)
+    await exchange(label)
     if label == 'A':
         raise ValueError('child-error')
     if label == 'B':
@@ -38,4 +34,4 @@ async def parent():
     )
 
 
-parent()._native1()
+asyncio.run(parent())

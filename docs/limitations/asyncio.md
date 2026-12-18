@@ -389,40 +389,14 @@ the host.
 
 ## Private experimental extensions
 
-The directive and underscore-prefixed APIs below are experimental authoring extensions.
+The following extensions ship in the ordinary native and Wasm interpreters.
 Use the public Task, TaskGroup and Queue subsets for ordinary async code.
-These extensions retain separate cancellation and ownership policies.
 
-### Experimental host coroutine dialect
+### Synchronous generators in gather
 
-A first module statement `from __monty_host__ import host_coroutines` selects a Monty compiler dialect.
-This reserved directive is not an importable Python module, binds no name, and cannot be aliased or placed after another statement (including a docstring).
-It applies to that source compilation only; a later REPL or `exec` compilation must select it again.
-
-In this dialect all `async def` functions return lazy generators driven by `next`, `send`, and one-argument `throw`.
-`await` delegates to a generator continuation, including another dialect async function.
-When driven with `next`, `send`, or `throw`, it does not await native Coroutine, ExternalFuture, GatherFuture, or arbitrary `__await__` objects, and does not select or run sibling tasks.
-The ordinary `asyncio` scheduler remains the default without the directive; the two kinds of awaitable are not interchangeable.
-`await` outside an async function, in lambdas, or in comprehension bodies is rejected in this dialect.
-Async generators, `async for`, and async comprehensions remain unsupported.
-
-`async with` inside dialect async functions accepts simple user-class instances defining class-level `__aenter__` and `__aexit__` methods returning generator continuations (or native awaitables when using the native entry below).
-Multiple managers and unpacked targets use the same nesting and binding rules as ordinary `with`.
-There are no async contextmanager decorators, inheritance, or general awaitable protocol adapters.
-Missing async methods raise `AttributeError`; non-instance context values raise `TypeError`.
-When manually driven, invalid await operands (such as `await 3`) and async protocol methods returning non-generators raise `NotImplementedError`, rather than CPython's `TypeError`.
-Exit receives the exception type, exception object and `None` rather than a traceback object.
-As with [ordinary context managers](with.md), exit is looked up again at exit, so replacing `__aexit__` during the body calls the replacement.
-
-Cancellation and resource/child ownership are host/library policy; the syntax itself injects no cancellation and implements no deadlines or task groups.
-
-### Experimental native entry
-
-Module-level `await` without an active coroutine remains unsupported on this route.
-The explicit generator method `_native1()` runs the dialect continuation on the existing native task.
-Direct yields and dialect `await` on that route accept native coroutines, external futures, and `asyncio.gather` results.
-Generator operands still delegate to their durable continuation; arbitrary `__await__` objects remain unsupported.
-`asyncio.gather` accepts dialect generators and ordinary synchronous generators directly, as well as native coroutines, nested gathers and external futures.
+Use `async def` for coroutines and `def` with `yield` or `yield from` for manually driven generators.
+The former `from __monty_host__ import host_coroutines` directive raises `SyntaxError`.
+`asyncio.gather` accepts ordinary synchronous generators directly, as well as native coroutines, nested gathers and external futures.
 Each generator runs through the native continuation bridge: it may return without yielding, delegate to another generator, or yield a native coroutine, external future or gather result.
 Arbitrary yielded values and arbitrary `__await__` objects are unsupported; accepting a synchronous generator does not make general Python iteration an asyncio operation.
 Passing the same suspended generator object twice (for example, `c = legacy_generator()` followed by `asyncio.gather(c, c)`) raises `ValueError: generator already executing`.
@@ -430,7 +404,7 @@ Unlike CPython asyncio, this bridge does not deduplicate repeated awaitables int
 Use distinct calls such as `asyncio.gather(*(read_file(path) for path in paths))`.
 Ordinary `next`, `send`, and `throw` retain their separate behavior.
 Host cancellation also reaches this entry, with the [protected cleanup behavior](#host-cancellation-and-protected-cleanup) above.
-On this experimental native route, delivery interrupts an unresolved original or cleanup error with the cancellation signal.
+Delivery can interrupt an unresolved original or cleanup error with the cancellation signal.
 Prospective `except` dispatch outside active cleanup may evaluate its type expression and match that signal.
 If matching began before cancellation, its active selector continuation is abandoned when cleanup protection ends and the signal is delivered.
 A selector return is not suppression of its caller’s error.
@@ -441,7 +415,7 @@ This does not implement cancellation counters, uncancel, or automatic exception-
 
 ### Experimental owned children
 
-`asyncio._scope()`, `_spawn(coroutine)`, `_cancel(handle)` and `_drain()` are experimental native-only authoring primitives, not asyncio compatibility APIs.
+`asyncio._scope()`, `_spawn(coroutine)`, `_cancel(handle)` and `_drain()` are private operations on the current scheduler task.
 One scope may be open per Rust task; nested scopes in the same task are rejected.
 `_spawn` returns an awaitable child handle; only its owning task and scope can join or cancel it.
 An explicit join delivers the result or exception, consuming the scope's error obligation only when the owner resumes.
@@ -460,19 +434,18 @@ Gathered descendants remain scope obligations after first-error delivery or afte
 Scope exit cancels and drains those descendants before parent resource cleanup; first-error delivery alone does not cancel siblings.
 Cancellation detaches a gather waiter without consuming an undelivered error, and reaches nested gathered tasks and direct external futures.
 Gathered cleanup continuations retain their protected replies across repeated cancellation.
-Ordinary gather failures that no waiter receives are retained in `scope.errors` before the explicit-child errors.
+`_drain()` returns ordinary gather failures that no waiter received before the explicit child errors.
 Their order follows settlement and lifetime transfer; explicit-child errors retain spawn order.
 New gathers are rejected after cancellation except within protected cleanup.
-The thin experimental Scope binding supports deferred async cleanup in LIFO order after child drain, retaining ordinary failures in `scope.errors` while attempting the remaining cleanups.
 
 ### Experimental bounded queues
 
-The native continuation experiment exposes
-`asyncio._queue(capacity)`, `await asyncio._queue_put(queue, value)` and
-`await asyncio._queue_get(queue)`. Capacity must be an integer from 1 through 4294967295 on both native and Wasm;
-booleans, zero, negative and unbounded capacities are unsupported. Tokens have no public
-attributes or methods. Operations are lazy and single-await; wrap an operation
-in an ordinary coroutine to use it with `gather`.
+`asyncio._queue(capacity)` creates an opaque token with no public attributes or methods.
+Capacity must be an integer from 1 through 4294967295.
+The constructor rejects booleans and nonpositive capacities.
+`asyncio._queue_put(queue, value)` and `asyncio._queue_get(queue)` return lazy, single-use awaitables.
+Wrap them in a coroutine before passing them to `gather`.
+[Public queue methods](#public-queue-subset) already return coroutines.
 
 Values and waiters are FIFO. Both immediate and blocked operations cooperate
 with the scheduler. Cancellation before delivery revokes the reservation,

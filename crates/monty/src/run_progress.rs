@@ -1322,7 +1322,7 @@ pub(crate) fn convert_frame_exit<'s>(
     }
 }
 
-/// Experimental terminal envelope; ordinary guest failures remain separate from cause.
+/// Report the host cancellation reason separately from the guest result or failure.
 fn native_cancel_outcome(
     reason: String,
     value: MontyObject,

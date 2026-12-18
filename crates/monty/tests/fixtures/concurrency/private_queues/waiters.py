@@ -1,18 +1,14 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
 
 TRACE = []
-
-
-def request(label):
-    return (yield exchange(label))
 
 
 async def consumer(q, label):
     try:
         value = await asyncio._queue_get(q)
         TRACE.append([label, value])
-    except ValueError as error:
+    except asyncio.CancelledError as error:
         TRACE.append([label, str(error)])
 
 
@@ -23,11 +19,11 @@ async def parent():
         a = scope.spawn(consumer(q, 'A'))
         b = scope.spawn(consumer(q, 'B'))
         c = scope.spawn(consumer(q, 'C'))
-        await request('empty')
+        await exchange('empty')
         scope.cancel(b)
         try:
             await b
-        except ValueError:
+        except asyncio.CancelledError:
             pass
         await asyncio._queue_put(q, 'one')
         await asyncio._queue_put(q, 'two')
@@ -36,4 +32,4 @@ async def parent():
     return json.dumps(TRACE)
 
 
-parent()._native1()
+asyncio.run(parent())

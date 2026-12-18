@@ -1,10 +1,5 @@
-# ruff: noqa: F401
-from __monty_host__ import host_coroutines
-
-
-def effect(payload):
-    """One host descriptor; its continuation is driven with send/throw."""
-    return (yield payload)
+"""Sequential async context with an effect handler supplied by the test."""
+# ruff: noqa: F821
 
 
 class Timebox:
