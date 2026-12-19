@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { admitCancellationContract } from '../dist/worker/host.js'
-import { WorkerChannel, type WorkerMessage } from '../dist/worker/channel.js'
+import { admitCancellationContract } from '../ts/worker/cancellation.js'
+import { WorkerChannel, type WorkerMessage } from '../ts/worker/channel.js'
 
 test.each([
   undefined,
