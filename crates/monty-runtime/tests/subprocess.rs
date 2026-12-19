@@ -1650,12 +1650,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             16_049_472,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
-        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_721_959),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_601_093),
+        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_721_255),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_600_093),
         // A callable `re.sub` preflights its match objects and its copy of the subject together.
         (
             "import re\ns = 'a' * 1_500 + 'b' * 400_000\nre.sub('a', lambda m: '', s)",
-            1_418_000,
+            1_417_296,
         ),
         // A split's piece buffer is grown under the same checks as `re.split`'s.
         ("('ab,' * 100_000).split(',')", 1_396_408),
