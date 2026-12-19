@@ -478,6 +478,8 @@ If you need to retry a rejected batch, call `validate_results(&results)` before 
 Monty applies cancellation before replies in the same batch.
 It ignores replies to revoked calls and keeps waiting for [protected cleanup](../limitations/asyncio.md#host-cancellation-and-protected-cleanup).
 Continue driving the run until it completes.
+If cancellation interrupts an exception, inspect `interrupted_error` in the terminal dictionary for the
+[exception and its visible chain](../limitations/asyncio.md#host-cancellation-and-protected-cleanup).
 Cancellation cannot preempt blocking synchronous I/O or force a cleanup loop to finish.
 
 ## Remote disconnects

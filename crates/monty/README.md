@@ -166,7 +166,10 @@ This rule does not cover caller-assigned IDs from `ExtFunctionResult::Future` or
 Even if the guest catches `asyncio.CancelledError` and returns, the terminal dictionary records
 `status`, `reason`, `value`, `error`, `interrupted_error` and `value_export_error`.
 An uncaught signal or later guest failure appears in `error`.
-If cancellation interrupted a guest error, `interrupted_error` contains a bounded summary.
+If cancellation interrupts an exception, `interrupted_error` records its type and up to 4096 UTF-8 bytes of its message.
+When the exception has a visible cause or context, the summary also includes `chain` and `chain_truncated`.
+The chain holds up to four links sharing a separate 4096-byte message budget.
+Monty copies this metadata at delivery without calling guest code or keeping the exception objects alive.
 
 ## Other pieces
 

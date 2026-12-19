@@ -5,17 +5,18 @@ import { WorkerChannel, type WorkerMessage } from '../dist/worker/channel.js'
 test.each([
   undefined,
   null,
-  7,
+  8,
   () => {
     throw new Error('broken')
   },
   () => false,
-  () => '8',
+  () => '9',
   () => 0,
   () => 6,
   () => 7,
-  () => 9,
-  () => 8.5,
+  () => 8,
+  () => 10,
+  () => 9.5,
   () => NaN,
 ])('rejects malformed capability %s', (cancellationContract) => {
   expect(() => admitCancellationContract({ cancellationContract })).toThrow()
@@ -30,7 +31,7 @@ test('admission belongs to each actual instance', () => {
   admitCancellationContract({
     cancellationContract: () => {
       calls++
-      return 8
+      return 9
     },
   })
   expect(calls).toBe(1)

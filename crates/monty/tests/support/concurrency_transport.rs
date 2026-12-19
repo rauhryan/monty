@@ -79,21 +79,35 @@ fn boundary(mut progress: ReplProgress, step: bool) -> (ReplProgress, Value) {
 
 /// Decode exactly the bounded cancellation schema from checked raw pairs.
 fn decode_cancel(value: &MontyObject) -> Value {
-    fn record(graph: &MontyGraph, id: NodeId, summary: bool) -> Value {
+    #[derive(Clone, Copy)]
+    enum RecordKind {
+        Outcome,
+        Summary,
+        ChainLink,
+    }
+
+    fn record(graph: &MontyGraph, id: NodeId, kind: RecordKind) -> Value {
         let MontyNode::Dict(pairs) = graph.nodes().get(id.index()).expect("record reference") else {
             panic!("expected dict");
         };
-        let keys: &[&str] = if summary {
-            &["type", "message", "message_truncated", "representation"]
-        } else {
-            &[
+        let keys: &[&str] = match kind {
+            RecordKind::Outcome => &[
                 "status",
                 "reason",
                 "value",
                 "error",
                 "interrupted_error",
                 "value_export_error",
-            ]
+            ],
+            RecordKind::Summary => &[
+                "type",
+                "message",
+                "message_truncated",
+                "representation",
+                "chain",
+                "chain_truncated",
+            ],
+            RecordKind::ChainLink => &["relation", "type", "message", "message_truncated"],
         };
         let mut seen = HashSet::new();
         for (key, value) in pairs {
@@ -106,41 +120,96 @@ fn decode_cancel(value: &MontyObject) -> Value {
             );
             assert!(graph.nodes().get(value.index()).is_some(), "value reference");
         }
-        assert_eq!(seen.len(), keys.len(), "missing key");
+        match kind {
+            RecordKind::Summary => {
+                for required in ["type", "message", "message_truncated", "representation"] {
+                    assert!(seen.contains(required), "missing key");
+                }
+                assert_eq!(
+                    seen.contains("chain"),
+                    seen.contains("chain_truncated"),
+                    "chain and chain_truncated must appear together"
+                );
+            }
+            RecordKind::Outcome | RecordKind::ChainLink => {
+                assert_eq!(seen.len(), keys.len(), "missing key");
+            }
+        }
         let mut output = serde_json::Map::new();
         for (key, value) in pairs {
             let MontyNode::String(key) = graph.node(*key) else {
                 unreachable!()
             };
             let node = graph.node(*value);
-            let decoded = if !summary && key == "interrupted_error" && !matches!(node, MontyNode::None) {
-                record(graph, *value, true)
-            } else if summary && key == "message_truncated" {
-                let MontyNode::Bool(b) = node else {
-                    panic!("boolean required");
-                };
-                Value::Bool(*b)
-            } else {
-                match node {
+            let decoded = match (kind, key.as_str()) {
+                (RecordKind::Outcome, "interrupted_error") if !matches!(node, MontyNode::None) => {
+                    record(graph, *value, RecordKind::Summary)
+                }
+                (RecordKind::Summary, "chain") => {
+                    let MontyNode::List(items) = node else {
+                        panic!("chain list required");
+                    };
+                    assert!(items.len() <= 4, "chain exceeds bound");
+                    Value::Array(
+                        items
+                            .iter()
+                            .map(|item| record(graph, *item, RecordKind::ChainLink))
+                            .collect(),
+                    )
+                }
+                (RecordKind::Summary, "chain_truncated")
+                | (RecordKind::Summary | RecordKind::ChainLink, "message_truncated") => {
+                    let MontyNode::Bool(b) = node else {
+                        panic!("boolean required");
+                    };
+                    Value::Bool(*b)
+                }
+                (RecordKind::ChainLink, "relation") => {
+                    let MontyNode::String(text) = node else {
+                        panic!("relation string required");
+                    };
+                    assert!(matches!(text.as_str(), "cause" | "context"), "invalid chain relation");
+                    Value::String(text.clone())
+                }
+                (RecordKind::Summary, "representation") => {
+                    let MontyNode::String(text) = node else {
+                        panic!("representation string required");
+                    };
+                    assert_eq!(text, "metadata-only", "invalid representation");
+                    Value::String(text.clone())
+                }
+                _ => match node {
                     MontyNode::String(text) => Value::String(text.clone()),
                     MontyNode::None
                         if matches!(
-                            key.as_str(),
-                            "message" | "value" | "error" | "interrupted_error" | "value_export_error"
+                            (kind, key.as_str()),
+                            (
+                                RecordKind::Outcome,
+                                "value" | "error" | "interrupted_error" | "value_export_error"
+                            ) | (RecordKind::Summary | RecordKind::ChainLink, "message")
                         ) =>
                     {
                         Value::Null
                     }
                     _ => panic!("text or explicit nullable field required"),
-                }
+                },
             };
             output.insert(key.clone(), decoded);
+        }
+        if matches!(kind, RecordKind::Summary)
+            && let (Some(Value::Array(chain)), Some(Value::Bool(truncated))) =
+                (output.get("chain"), output.get("chain_truncated"))
+        {
+            assert!(
+                !chain.is_empty() || *truncated,
+                "unchained summary must omit chain and chain_truncated"
+            );
         }
         Value::Object(output)
     }
     let (graph, root) = graph_parts(value);
     MontyGraph::validate(graph.nodes()).expect("valid graph references");
-    record(graph, root, false)
+    record(graph, root, RecordKind::Outcome)
 }
 
 fn main() {

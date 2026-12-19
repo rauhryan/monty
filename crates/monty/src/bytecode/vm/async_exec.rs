@@ -2242,16 +2242,20 @@ impl<'h> VM<'h> {
         let HeapData::Exception(exc) = self.heap.get(*id) else {
             return None;
         };
-        Some(super::scheduler::InterruptedError::capture(&exc.simple))
+        Some(super::scheduler::InterruptedError::capture(
+            &exc.simple,
+            Some(*id),
+            self.heap,
+        ))
     }
 
-    pub(crate) fn native_interrupted_error(&self) -> Option<super::scheduler::InterruptedError> {
+    pub(crate) fn native_interrupted_error(&self) -> Option<&super::scheduler::InterruptedError> {
         self.scheduler
             .main_task()?
             .native_cancel
             .as_ref()?
             .interrupted_error
-            .clone()
+            .as_ref()
     }
 
     /// Interrupt active selection at its continuation; local catchers may recover.

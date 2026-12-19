@@ -162,6 +162,23 @@ Repeated cancellation leaves those waits intact.
 The host must keep driving the run and answering cleanup requests.
 Discarding a [snapshot](../snapshots.md#what-restoring-does-and-does-not-carry) runs no Python cleanup.
 
+If cancellation interrupts a propagating exception, the host receives a summary in `interrupted_error`.
+For example, if rollback raises while handling a payment error, the summary describes the rollback error and lists
+the payment error as its context.
+Monty follows each exception's explicit `__cause__` first, then uses `__context__` only if there is no cause and
+`__suppress_context__` is false.
+`raise ... from None` hides the context.
+Monty keeps no separate history of exceptions the guest handled.
+
+The summary contains `type`, `message`, `message_truncated` and `representation` (`"metadata-only"`).
+The message can be null and has a limit of 4096 UTF-8 bytes.
+A visible link adds two fields, `chain` and `chain_truncated`.
+Each entry in `chain` describes the next exception, nearest first, with `relation` (`"cause"` or `"context"`), `type`,
+`message` and `message_truncated`.
+The entries share another 4096 bytes for messages.
+`chain_truncated` is true if Monty stopped before a fifth link or a repeated exception.
+A direct cycle produces an empty chain with `chain_truncated` set to true.
+
 ## `asyncio.wait`
 
 `wait(fs, *, timeout=None, return_when=ALL_COMPLETED)` returns `(done, pending)`

@@ -579,7 +579,7 @@ impl VM<'_> {
                 let RunError::Exc(exc) = &error else {
                     unreachable!("catchable error");
                 };
-                let diagnostic = super::scheduler::InterruptedError::capture(&exc.exc);
+                let diagnostic = super::scheduler::InterruptedError::capture(&exc.exc, exc_value.ref_id(), this.heap);
                 let signal = this.native_delivery(Some(diagnostic));
                 // Cancellation deferred by a public Task's authored cleanup
                 // cannot replace that cleanup's actual failure. Consume the

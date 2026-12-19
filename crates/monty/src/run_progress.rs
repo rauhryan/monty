@@ -1128,25 +1128,10 @@ pub(crate) fn convert_frame_exit<'s>(
     } else {
         result
     };
-    let cancelled = vm.native_cancel_reason().map(str::to_owned);
-    if let Some(reason) = cancelled {
-        let diagnostic = vm.native_interrupted_error().map_or_else(MontyObject::none, |d| {
-            MontyObject::dict([
-                (MontyObject::string("type"), MontyObject::string(d.exc_type.to_string())),
-                (
-                    MontyObject::string("message"),
-                    d.message.map_or_else(MontyObject::none, MontyObject::string),
-                ),
-                (
-                    MontyObject::string("message_truncated"),
-                    MontyObject::bool(d.message_truncated),
-                ),
-                (
-                    MontyObject::string("representation"),
-                    MontyObject::string("metadata-only"),
-                ),
-            ])
-        });
+    if matches!(&result, Ok(FrameExit::Return(_)) | Err(_))
+        && let Some(reason) = vm.native_cancel_reason().map(str::to_owned)
+    {
+        let diagnostic = interrupted_error_summary(vm);
         match result {
             Ok(FrameExit::Return(value)) => {
                 return match vm.export_on_clock(|vm| MontyObject::export(value, vm)) {
@@ -1320,6 +1305,49 @@ pub(crate) fn convert_frame_exit<'s>(
         }
         Err(err) => ConvertedExit::Error(err.into_python_exception(vm.interns, source_for, vm.heap)),
     }
+}
+
+/// Build the diagnostic only at termination. Recovery may suspend many times after delivery.
+fn interrupted_error_summary(vm: &VM<'_>) -> MontyObject {
+    let Some(error) = vm.native_interrupted_error() else {
+        return MontyObject::none();
+    };
+    let details = |kind: ExcType, message: Option<&str>, truncated| {
+        [
+            (MontyObject::string("type"), MontyObject::string(kind.to_string())),
+            (
+                MontyObject::string("message"),
+                message.map_or_else(MontyObject::none, MontyObject::string),
+            ),
+            (MontyObject::string("message_truncated"), MontyObject::bool(truncated)),
+        ]
+    };
+    let mut fields = Vec::with_capacity(6);
+    fields.extend(details(
+        error.exc_type,
+        error.message.as_deref(),
+        error.message_truncated,
+    ));
+    fields.push((
+        MontyObject::string("representation"),
+        MontyObject::string("metadata-only"),
+    ));
+    if !error.chain.is_empty() || error.chain_truncated {
+        let links = error.chain.iter().map(|link| {
+            let relation = (
+                MontyObject::string("relation"),
+                MontyObject::string(link.relation.as_str()),
+            );
+            let info = details(link.exc_type, link.message.as_deref(), link.message_truncated);
+            MontyObject::dict([relation].into_iter().chain(info))
+        });
+        fields.push((MontyObject::string("chain"), MontyObject::list(links)));
+        fields.push((
+            MontyObject::string("chain_truncated"),
+            MontyObject::bool(error.chain_truncated),
+        ));
+    }
+    MontyObject::dict(fields)
 }
 
 /// Report the host cancellation reason separately from the guest result or failure.

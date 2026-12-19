@@ -72,7 +72,7 @@ struct Component;
 
 impl Guest for Component {
     fn cancellation_contract() -> u32 {
-        8
+        9
     }
 
     fn dispatch(request: Request) -> DispatchResult {
