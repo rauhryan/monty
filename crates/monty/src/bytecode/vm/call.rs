@@ -1109,6 +1109,7 @@ impl<'h> VM<'h> {
         let locals_count = u16::try_from(namespace_size).expect("frozen function namespace exceeds u16");
         assert!(namespace_size >= N, "frozen function has too few local slots");
         let stack_base = vm.stack.len();
+        // drop-lint: ignore call [value::Value; N] -- Vec::from moves every argument into the new namespace.
         let mut namespace = Vec::from(args);
         vm.install_closure_cells(func, &[], &mut namespace);
         vm.stack.extend(namespace);

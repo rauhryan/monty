@@ -3380,7 +3380,6 @@ impl SimpleException {
 pub(crate) struct ExceptionObject {
     #[serde(default)]
     pub(crate) chain: Option<Box<ExceptionChain>>,
-    #[serde(flatten)]
     pub(crate) simple: SimpleException,
     #[serde(default)]
     pub(crate) args: Option<Value>,
@@ -3752,8 +3751,8 @@ impl ExceptionRaise {
         }
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
-        // drop-lint: ignore drop std::option::Option<std::boxed::Box<exception_private::ExceptionChain>> --
-        // TODO: triage
+        // drop-lint: ignore drop std::option::Option<value::Value> --
+        // into_python_exception takes and releases the guest object before formatting metadata.
     }
 }
 
@@ -4018,6 +4017,8 @@ impl<C: ContainsHeap> DropWithContext<C> for RunError {
         if let Self::Exc(exc) | Self::UncatchableExc(exc) = self {
             exc.drop_with(ctx);
         }
+        // drop-lint: ignore drop RunError --
+        // Both exception variants release their objects. Internal carries only a host message.
     }
 }
 

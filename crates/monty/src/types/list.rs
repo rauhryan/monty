@@ -209,7 +209,6 @@ impl<'h> HeapReadMut<'h, List> {
                         } else {
                             error
                         }
-                        // drop-lint: ignore drop RunError -- TODO: triage
                     })?;
                 collect_python_iterator(iterator, vm)?
             }

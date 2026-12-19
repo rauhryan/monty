@@ -433,10 +433,14 @@ impl MontyRepl {
             )
         };
         if args.kwargs().len() != 0 {
+            // drop-lint: ignore call (exception_private::RunError,) --
+            // The export closure consumes the error through into_python_exception.
             return Err(export(ExcType::type_error(
                 "call_function() takes positional arguments only",
             )));
         }
+        // drop-lint: ignore call (exception_private::RunError,) --
+        // The export closure consumes the error through into_python_exception.
         let mut missing = || export(ExcType::name_error(name).into());
         let name_id = self.interns.get_string_id_by_name(name).ok_or_else(&mut missing)?;
         let slot_idx = self

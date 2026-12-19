@@ -132,6 +132,8 @@ impl From<monty_types::ResourceError> for ExportError {
     fn from(error: monty_types::ResourceError) -> Self {
         let (RunError::Exc(error) | RunError::UncatchableExc(error)) = RunError::from(error) else {
             unreachable!("resource errors carry exception metadata")
+            // drop-lint: ignore drop exception_private::RunError --
+            // Resource errors are constructed from limits alone and carry no guest object.
         };
         Self::Terminal(Box::new(TerminalExportError {
             exc: error.exc,
@@ -139,6 +141,8 @@ impl From<monty_types::ResourceError> for ExportError {
             snippet_frame: error.snippet_frame,
             hide_caret: error.hide_caret,
         }))
+        // drop-lint: ignore drop std::option::Option<value::Value> --
+        // Resource errors are constructed from limits alone and carry no guest object.
     }
 }
 
@@ -1365,6 +1369,8 @@ fn repr_node(value: &Value, vm: &mut VM<'_>) -> Result<MontyNode, ExportError> {
             MontyNode::Repr(format!("<{ty} object, error on repr(): {msg}>"))
         }
     })
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
+    // The repr result is guarded, converted into a terminal error, or released after formatting.
 }
 
 /// Keep diagnostic type information separate from user-controlled display text.

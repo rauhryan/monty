@@ -175,6 +175,8 @@ impl Dump {
         } else {
             let payload = &bytes[HEADER_LEN..];
             let mut deserializer = Deserializer::new(payload);
+            // drop-lint: ignore call std::result::Result<dump_format::Dump, minicbor_serde::error::DecodeError> --
+            // map_err moves a successful dump intact and wraps only a heap-free decoder error.
             let value = Self::deserialize(&mut deserializer).map_err(|err| DumpError::Payload(DumpDecodeError(err)))?;
             // trailing bytes are rejected rather than ignored, so a padded dump
             // cannot decode as the shorter valid one it starts with

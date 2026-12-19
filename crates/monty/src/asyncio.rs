@@ -239,7 +239,6 @@ pub(crate) struct CancelScope {
     pub id: u64,
     pub owner: TaskId,
     pub run: u64,
-    #[serde(flatten)]
     pub state: CancelScopeState,
     pub shield: bool,
     pub cancel_called: bool,
@@ -247,41 +246,12 @@ pub(crate) struct CancelScope {
     pub signal: Option<Value>,
 }
 
-/// A scope has one lexical lifetime. The wire adapter retains the exact v35
-/// entered/exited map fields already written by genuine current fixtures.
+/// A scope has one lexical lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "CancelScopeStateWire", into = "CancelScopeStateWire")]
 pub(crate) enum CancelScopeState {
     Created,
     Active,
     Exited,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CancelScopeStateWire {
-    entered: bool,
-    exited: bool,
-}
-
-impl From<CancelScopeStateWire> for CancelScopeState {
-    fn from(state: CancelScopeStateWire) -> Self {
-        if state.exited {
-            Self::Exited
-        } else if state.entered {
-            Self::Active
-        } else {
-            Self::Created
-        }
-    }
-}
-
-impl From<CancelScopeState> for CancelScopeStateWire {
-    fn from(state: CancelScopeState) -> Self {
-        Self {
-            entered: state != CancelScopeState::Created,
-            exited: state == CancelScopeState::Exited,
-        }
-    }
 }
 
 /// Bounded FIFO storage. Waiter IDs own references; reserved borrows a waiter.

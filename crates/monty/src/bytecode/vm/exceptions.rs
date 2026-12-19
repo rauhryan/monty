@@ -232,7 +232,6 @@ impl VM<'_> {
         };
         self.set_exception_cause(*raised_id, cause);
         self.handle_exception_with_value(error, Some(raised))
-        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// The exception object `value` denotes: itself for an exception, a fresh
@@ -394,7 +393,6 @@ impl VM<'_> {
             }
             Err(e) => e,
         }
-        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// Raises for failed `assert test, msg`.
@@ -414,7 +412,6 @@ impl VM<'_> {
                 None
             }
             Err(e) => return e,
-            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         };
         let msg = match assert_msg_str(msg_value, this) {
             // An empty message adds nothing, so treat it like an absent one and
@@ -426,7 +423,6 @@ impl VM<'_> {
                 None
             }
             Err(e) => return e,
-            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         };
         let full = match (msg, detail) {
             (Some(msg), Some(detail)) => Some(format!("{msg}\nassert {detail}")),
@@ -691,6 +687,8 @@ impl VM<'_> {
                 let RunError::Exc(exc) = &mut error else {
                     unreachable!("PEP 479 RuntimeError")
                 };
+                // drop-lint: ignore drop std::option::Option<value::Value> --
+                // The new PEP 479 RuntimeError contains metadata only until its replacement object is attached.
                 exc.object = Some(exc_value.clone_with_heap(this.heap));
             }
 
@@ -781,7 +779,6 @@ impl VM<'_> {
             }
         }
         // drop-lint: ignore drop RunError -- TODO: triage
-        // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -903,7 +900,6 @@ fn assert_operand_repr(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
             Ok(writer.into_string())
         }
         Err(e) => Err(e),
-        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 }
 

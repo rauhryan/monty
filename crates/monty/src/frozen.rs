@@ -219,6 +219,8 @@ impl FrozenFunction {
             let mut overlay = CompileInterns::new(interns);
             let id = compile_iteration_catcher(&mut overlay)?;
             return Ok((id, overlay, Vec::new()));
+            // drop-lint: ignore drop intern::compile::CompileInterns<'_> --
+            // Unpublished compiler data contains only literal constants and intern IDs, never live guest objects.
         }
         let source = self.source();
         let mut overlay = CompileInterns::new(interns);
@@ -230,6 +232,8 @@ impl FrozenFunction {
         let nodes =
             prepare_with_existing_names(parsed.nodes, &overlay, &mut globals).map_err(|e| e.into_run_error(source))?;
         Compiler::compile_module(&nodes, &mut overlay, &globals, CompileOptions::default(), false)
+            // drop-lint: ignore drop bytecode::code::Code --
+            // Unpublished compiler data contains only literal constants and intern IDs, never live guest objects.
             .map_err(|e| e.into_run_error(source))?;
         assert_eq!(
             globals.len(),
@@ -244,6 +248,8 @@ impl FrozenFunction {
             .map(|index| FunctionId::from_index(u16::try_from(index).expect("compiled function ID fits u16")))
             .collect();
         Ok((id, overlay, nested))
+        // drop-lint: ignore drop intern::compile::CompileInterns<'_> --
+        // Unpublished compiler data contains only literal constants and intern IDs, never live guest objects.
     }
 
     /// Selects one self-contained function; dependencies arrive as arguments, not globals.

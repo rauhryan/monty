@@ -36,7 +36,6 @@ impl<C: ContainsHeap> DropWithContext<C> for TaskState {
             Self::Ready(Ok(())) => {}
             Self::Blocked(id) => heap.dec_ref(id),
         }
-        // drop-lint: ignore drop TaskState — TODO: triage refcount finding.
     }
 }
 
@@ -829,6 +828,8 @@ impl Scheduler {
                 heap.inc_ref(*id);
             }
         }
+        // drop-lint: ignore drop std::option::Option<bytecode::vm::scheduler::Task> --
+        // A fresh task ID is allocated for every insertion. No existing task can be displaced.
         self.tasks.insert(task_id, task);
         self.coroutine_to_task.insert(coroutine_id, task_id);
         self.ready_queue.push_back(task_id);

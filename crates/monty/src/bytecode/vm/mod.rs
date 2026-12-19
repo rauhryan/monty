@@ -189,6 +189,9 @@ macro_rules! handle_call_result {
                     Ok(Some(exit)) => return Ok(exit),
                     Err(err) => catch!($self, err),
                 },
+                // drop-lint: ignore 29 drop bytecode::vm::call::CallResult --
+                // Each expansion pushes the immediate value or moves the entire pending call to suspend_call_result.
+                // Frame switches own no value.
             },
             Err(err) => catch!($self, err),
         }
@@ -1205,7 +1208,6 @@ impl<'h> VM<'h> {
         let result = export(self);
         self.heap.tracker().on_execution_stop();
         // A container repr truncates on timeout (`...[timeout]`) rather than failing.
-        // drop-lint: ignore call std::result::Result<T, exception_private::RunError> -- TODO: triage
         result.and_then(|value| match self.heap.tracker().check_time() {
             Ok(()) => Ok(value),
             Err(err) => Err(err.into()),
@@ -1247,7 +1249,6 @@ impl<'h> VM<'h> {
                 Err(e.into())
             }
         }
-        // drop-lint: ignore drop Result<T, RunError> -- TODO: triage RunError discard
     }
 
     /// The rarely taken arms of [`handle_call_result!`]: turns a suspending
@@ -1411,7 +1412,8 @@ impl<'h> VM<'h> {
             if let Some(result) = self.ordinary_cleanup_barrier() {
                 match result {
                     Ok(AwaitResult::Yield(pending)) => return Ok(FrameExit::ResolveFutures(pending)),
-                    Ok(_) => {}
+                    Ok(AwaitResult::FramePushed) => {}
+                    Ok(AwaitResult::ValueReady(value)) => value.drop_with(self),
                     Err(error) => catch!(self, error),
                 }
                 continue;
@@ -1802,6 +1804,8 @@ impl<'h> VM<'h> {
                             catch!(self, error);
                         }
                         Err(error) => catch!(self, error),
+                        // drop-lint: ignore drop bytecode::vm::call::CallResult --
+                        // StoreAttr releases the immediate value or passes the whole call to unsupported_call_result.
                     }
                 }
                 // Control Flow - use self.current_frame.ip directly for jumps
@@ -1852,10 +1856,11 @@ impl<'h> VM<'h> {
                             }
                             self.pop().drop_with(self);
                             jump_relative!(self.current_frame.ip, offset);
+                            // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
+                            // Exhaustion is either None or a StopIteration released above.
                         }
                     }
                     // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
-                    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -2119,7 +2124,8 @@ impl<'h> VM<'h> {
                     if let Some(result) = self.root_shutdown_return() {
                         match result {
                             Ok(AwaitResult::Yield(pending)) => return Ok(FrameExit::ResolveFutures(pending)),
-                            Ok(_) => {}
+                            Ok(AwaitResult::FramePushed) => {}
+                            Ok(AwaitResult::ValueReady(value)) => value.drop_with(self),
                             Err(error) => catch!(self, error),
                         }
                         continue;

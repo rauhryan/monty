@@ -100,6 +100,8 @@ impl<C: ContainsHeap> DropWithContext<C> for GeneratorActivation {
                     unreachable!("activation pin must name a generator")
                 };
                 assert!(matches!(generator.get(heap).state, GeneratorState::Running(_)));
+                // drop-lint: ignore drop bytecode::vm::generator::GeneratorState --
+                // Running holds only emptied scratch buffers. The live frame owns the operands and caught errors.
                 generator.get_mut(heap).state = GeneratorState::Closed;
             });
         }
@@ -262,8 +264,10 @@ impl VM<'_> {
     }
 
     pub(super) fn close_generator(&mut self, generator: Value) -> RunResult<()> {
-        let signal = ExcType::GeneratorExit.call(self, ArgValues::Empty)?;
-        self.activate_generator_route(generator, signal, None, true, false, GeneratorReturn::Close)
+        let mut generator = DropGuard::new(generator, self);
+        let signal = ExcType::GeneratorExit.call(generator.ctx(), ArgValues::Empty)?;
+        let (generator, this) = generator.into_parts();
+        this.activate_generator_route(generator, signal, None, true, false, GeneratorReturn::Close)
     }
 
     fn activate_generator_route(
@@ -391,6 +395,8 @@ impl VM<'_> {
                 }
                 input.drop_with(self);
                 return self.return_generator_value(Value::None, default, delegated, return_route);
+                // drop-lint: ignore drop bytecode::vm::generator::GeneratorState --
+                // Only New and Closed enter this branch. New releases its slots and globals above.
             }
             // Every activation gets fresh stack bases and the current caller's offset.
             let func = self.interns.get_function(function);
@@ -406,6 +412,8 @@ impl VM<'_> {
             let state = &mut object.get_mut(self.heap).state;
             let (mut buffers, delegating, fault_ip) = match mem::replace(state, GeneratorState::Closed) {
                 GeneratorState::New { slots, globals } => {
+                    // drop-lint: ignore drop std::option::Option<std::boxed::Box<bytecode::vm::namespace::FrameNamespace>> --
+                    // A fresh function frame starts without a namespace.
                     frame.namespace = globals.map(|globals| Box::new(super::FrameNamespace::Function { globals }));
                     (
                         GeneratorBuffers {
@@ -418,6 +426,8 @@ impl VM<'_> {
                 }
                 GeneratorState::Suspended { segment } => {
                     frame.ip = segment.frame.ip;
+                    // drop-lint: ignore drop std::option::Option<std::boxed::Box<bytecode::vm::namespace::FrameNamespace>> --
+                    // A fresh function frame starts without a namespace.
                     frame.namespace = segment.frame.namespace;
                     frame.result = segment.frame.result;
                     frame.import_from_module = segment.frame.import_from_module;
@@ -429,13 +439,19 @@ impl VM<'_> {
                         segment.delegating,
                         segment.fault_ip,
                     )
+                    // drop-lint: ignore drop std::option::Option<bytecode::vm::generator::GeneratorActivation> --
+                    // Suspension takes generator_activation before serializing the dormant frame.
                 }
                 _ => unreachable!("validated before admission"),
             };
             self.stack.append(&mut buffers.stack);
             self.exception_stack.append(&mut buffers.exceptions);
+            // drop-lint: ignore drop bytecode::vm::generator::GeneratorState --
+            // mem::replace left the Closed tag while the previous state was unpacked.
             *state = GeneratorState::Running(buffers);
             drop(object);
+            // drop-lint: ignore drop std::option::Option<bytecode::vm::generator::GeneratorActivation> --
+            // A fresh function frame starts without an activation.
             frame.generator_activation = Some(GeneratorActivation {
                 generator,
                 return_route,
@@ -470,7 +486,10 @@ impl VM<'_> {
     /// Deliver the same exception object at the yield site or through an exhausted delegate.
     fn inject_generator_exception(&mut self, input: Value) -> RunResult<()> {
         let error = self.make_exception(&input, false);
-        self.handle_exception_with_value(error, Some(input)).map_or(Ok(()), Err)
+        match self.handle_exception_with_value(error, Some(input)) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// The delegate occupies one owning operand slot in the parent. Child
@@ -552,7 +571,11 @@ impl VM<'_> {
                 let state = &mut object.get_mut(self.heap).state;
                 let GeneratorState::Running(buffers) = mem::replace(state, GeneratorState::Closed) else {
                     unreachable!("only running generators can yield")
+                    // drop-lint: ignore drop bytecode::vm::generator::GeneratorState --
+                    // Only a running generator can yield. Both reusable buffers move into its saved segment.
                 };
+                // drop-lint: ignore drop bytecode::vm::generator::GeneratorState --
+                // mem::replace left the Closed tag while the previous state was unpacked.
                 *state = GeneratorState::Suspended {
                     segment: SavedGenerator {
                         stack: save_segment(&mut self.stack, stack_base, buffers.stack),
@@ -671,6 +694,8 @@ fn save_segment<T>(stack: &mut Vec<T>, base: usize, mut buffer: Vec<T>) -> Vec<T
         buffer.extend(stack.drain(base..));
         buffer
     }
+    // drop-lint: ignore drop std::vec::Vec<T> --
+    // Activation drained the scratch buffer into the VM. Only its capacity is discarded.
 }
 
 #[cfg(all(test, feature = "ref-count-return"))]

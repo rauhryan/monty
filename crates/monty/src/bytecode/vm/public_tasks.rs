@@ -18,6 +18,8 @@ impl VM<'_> {
     /// Admit independently of experimental scopes. The live scheduler owns the
     /// outcome root even when the last guest handle is discarded.
     pub(crate) fn spawn_named_task(&mut self, value: &Value, name: String) -> RunResult<Value> {
+        // drop-lint: ignore call std::result::Result<(asyncio::TaskId, heap::HeapId), exception_private::RunError> --
+        // The map closure moves the handle into a Value and keeps the scheduler ID non-owning.
         self.spawn_task_handle(value, name, None)
             .map(|(_, handle)| Value::Ref(handle))
     }
@@ -44,6 +46,8 @@ impl VM<'_> {
         let task = self.spawn_child_task(*coroutine, "create_task requires a new coroutine")?;
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         self.heap.inc_ref(*coroutine);
+        // drop-lint: ignore drop std::option::Option<asyncio::PublicTask> --
+        // new_pending leaves the public task slot empty.
         future.public_task = Some(PublicTask {
             name,
             source: Some(*coroutine),
@@ -271,7 +275,7 @@ impl VM<'_> {
             let joins = future.public_task.as_ref().expect("public task").waiters.len();
             let required = error.clone_allocation_size().saturating_mul(joins.saturating_add(1));
             if let Err(limit) = self.heap.tracker().check_allocation(required) {
-                result.unwrap_err().drop_with(self);
+                result.drop_with(self);
                 return Err(limit.into());
             }
         }
@@ -323,6 +327,8 @@ impl VM<'_> {
                     cancel.delivered = true;
                     record.child_cancel_signal.take().drop_with(self.heap);
                     if cancelled && let Err(RunError::Exc(error)) = &result {
+                        // drop-lint: ignore drop std::option::Option<value::Value> --
+                        // The previous signal was taken and released above.
                         record.child_cancel_signal =
                             error.object.as_ref().map(|value| value.clone_with_heap(self.heap));
                     }

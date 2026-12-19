@@ -762,9 +762,11 @@ impl DequeIterator {
             unreachable!("deque iterator source")
         };
         Self {
+            deque,
+            index: 0,
+            state: source.state(),
             reverse: true,
             reverse_remaining: source.len(),
-            ..Self::new(deque, vm)
         }
     }
 

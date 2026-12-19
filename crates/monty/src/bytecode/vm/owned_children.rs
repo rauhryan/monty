@@ -187,6 +187,8 @@ impl VM<'_> {
             && let Ok(value) = result
         {
             value.drop_with(self.heap);
+            // drop-lint: ignore 2 drop Result<value::Value, RunError> --
+            // Only an Ok outcome is replaced. Its value was released above.
             result = Err(ExcType::cancelled_error(&cancel.reason));
         }
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {

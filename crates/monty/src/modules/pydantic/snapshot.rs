@@ -367,8 +367,9 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
             Ok(format!("<unprintable {} object>", value.py_type_name(vm)))
         }
         Err(err) => Err(err),
-        // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
     }
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
+    // Successful repr is guarded, catchable errors are released, and other errors are returned.
 }
 
 /// `str(value)` as a Rust string.

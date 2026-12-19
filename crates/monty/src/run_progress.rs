@@ -581,7 +581,6 @@ fn import_from_error(err: RunError, name: &str, vm: &mut VM<'_>) -> RunError {
     } else {
         err
     }
-    // drop-lint: ignore drop RunError -- TODO: triage
 }
 
 /// Answers every lookup exit no host will serve — the non-iterative paths —
@@ -1006,6 +1005,8 @@ fn resume_run(
     let mut state_guard = DropGuard::new(state, &mut heap);
     let (state, heap_ref) = state_guard.as_parts_mut();
     let (converted, vm_state) = resume_vm(snapshot, &mut executor, state, heap_ref, print, None, execute);
+    // drop-lint: ignore call std::option::Option<bytecode::vm::VMSnapshot> --
+    // Option::map moves the complete snapshot into SuspendedExecution.
     let vm_state = vm_state.map(|snapshot| SuspendedExecution {
         state: state_guard.into_inner(),
         snapshot,

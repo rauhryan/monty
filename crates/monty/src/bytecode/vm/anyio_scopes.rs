@@ -21,6 +21,8 @@ impl VM<'_> {
         let (owner, run) = (task.id, task.anyio_run);
         let id = self.scheduler.allocate_anyio_id();
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<asyncio::CancelScope>> --
+        // The newly created future has no scope.
         future.cancel_scope = Some(Box::new(CancelScope {
             id,
             owner,
@@ -144,6 +146,8 @@ impl VM<'_> {
         };
         let mut error: ExceptionRaise = object.simple.clone().into();
         self.heap.inc_ref(signal);
+        // drop-lint: ignore drop std::option::Option<value::Value> --
+        // Converting SimpleException creates metadata without an object.
         error.object = Some(Value::Ref(signal));
         RunError::Exc(error)
     }
@@ -190,10 +194,16 @@ impl VM<'_> {
         };
         let scope = f.get_mut(self.heap).cancel_scope.as_mut().unwrap();
         scope.cancel_called = true;
+        // drop-lint: ignore drop std::option::Option<value::Value> --
+        // The cancel_called check excludes a previously installed signal.
         scope.signal = signal.object.take();
         drop(f);
         self.refresh_anyio_cancellation();
         Ok(())
+        // drop-lint: ignore drop exception_private::ExceptionRaise --
+        // The freshly materialized cancellation transfers its only object to the scope.
+        // drop-lint: ignore drop exception_private::RunError --
+        // The freshly materialized cancellation transfers its only object to the scope.
     }
 
     /// An inherited shield ending can expose cancellation on a different task's
