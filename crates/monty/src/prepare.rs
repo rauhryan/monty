@@ -1465,10 +1465,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
         // since the walrus statements themselves can be scattered through the
         // comprehension and don't have a single load-bearing position.
         let comp_pos = generators.first().map_or_default(|g| g.iter.position);
-        for &name in &walrus_targets {
-            self.ensure_scope_slot(name, comp_pos)?;
-            self.names_assigned_in_order.insert(name);
-        }
+        self.bind_comprehension_walrus(&generators, &walrus_targets, comp_pos)?;
 
         // A comprehension is a single lexical scope even though its generators are
         // written left-to-right. Push one comp scope for the whole comprehension and
@@ -1570,6 +1567,32 @@ impl<'i, 'g> Prepare<'i, 'g> {
             key_value: prepared_key_value,
             captured_slots,
         })
+    }
+
+    /// Registers walrus bindings in the nearest non-comprehension scope.
+    fn bind_comprehension_walrus(
+        &mut self,
+        generators: &[Comprehension],
+        targets: &AHashSet<StringId>,
+        position: CodeRange,
+    ) -> Result<(), ParseError> {
+        if !targets.is_empty() {
+            if let Some(target) = generators
+                .iter()
+                .find_map(|generator| rebound_comprehension_target(&generator.target, targets))
+            {
+                let name = self.interner.get_str(target.name_id);
+                return Err(ParseError::syntax(
+                    format!("assignment expression cannot rebind comprehension iteration variable '{name}'"),
+                    target.position,
+                ));
+            }
+            for &name in targets {
+                self.ensure_scope_slot(name, position)?;
+                self.names_assigned_in_order.insert(name);
+            }
+        }
+        Ok(())
     }
 
     /// Prepares an `AssignTarget` used by chained assignments.
@@ -2436,23 +2459,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 collect_assigned_names_from_expr(condition, &mut assigned, self.interner);
             }
         }
-        let mut targets = AHashSet::new();
-        for generator in &generators {
-            collect_names_from_unpack_target(&generator.target, &mut targets, self.interner);
-        }
-        if let Some(name) = assigned.intersection(&targets).next() {
-            return Err(ParseError::syntax(
-                format!(
-                    "assignment expression cannot rebind comprehension iteration variable '{}'",
-                    self.interner.get_str(*name)
-                ),
-                position,
-            ));
-        }
-        for &name in &assigned {
-            self.ensure_scope_slot(name, position)?;
-            self.names_assigned_in_order.insert(name);
-        }
+        self.bind_comprehension_walrus(&generators, &assigned, position)?;
         let enclosing = self.child_enclosing_locals();
         let mut body = vec![Node::Expr(ExprLoc::new(position, Expr::Yield(Box::new(elt))))];
         for (index, generator) in generators.into_iter().enumerate().rev() {
@@ -4518,6 +4525,18 @@ fn for_each_pattern_expr(pattern: &Pattern, f: &mut impl FnMut(&ExprLoc)) {
                 for_each_pattern_expr(inner, f);
             }
         }
+    }
+}
+
+/// Finds the first comprehension target also bound by a walrus expression.
+fn rebound_comprehension_target<'a>(target: &'a UnpackTarget, names: &AHashSet<StringId>) -> Option<&'a Identifier> {
+    match target {
+        UnpackTarget::Name(name) => names.contains(&name.name_id).then_some(name),
+        UnpackTarget::Starred(target) => rebound_comprehension_target(target, names),
+        UnpackTarget::Tuple { targets, .. } => targets
+            .iter()
+            .find_map(|target| rebound_comprehension_target(target, names)),
+        UnpackTarget::Attr { .. } | UnpackTarget::Subscript { .. } => None,
     }
 }
 

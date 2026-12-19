@@ -121,9 +121,18 @@ fn python_315_syntax_outside_the_subset_is_rejected() {
 
 #[test]
 fn comprehension_walrus_checks() {
-    let rebind = get_parse_err("((x := 1) for x in [0])");
-    assert_eq!(rebind.exc_type(), ExcType::SyntaxError);
-    assert_snapshot!(rebind.message().unwrap(), @"assignment expression cannot rebind comprehension iteration variable 'x'");
+    allow_duplicates! {
+        for code in [
+            "((x := 1) for x in [0])",
+            "[[(x := 2) for _ in range(2)] for x in range(2)]",
+            "{x for _, *x in items if (x := 1)}",
+            "{key: (x := 1) for key, x in items}",
+        ] {
+            let rebind = get_parse_err(code);
+            assert_eq!(rebind.exc_type(), ExcType::SyntaxError);
+            assert_snapshot!(rebind.message().unwrap(), @"assignment expression cannot rebind comprehension iteration variable 'x'");
+        }
+    }
 
     let in_iterable = get_parse_err("(x for x in (lambda: (items := [1]))())");
     assert_eq!(in_iterable.exc_type(), ExcType::SyntaxError);
