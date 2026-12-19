@@ -45,8 +45,9 @@ Cyclic host inputs are rejected: Python raises [`MontyRuntimeError`][pydantic_mo
 wrapping `ValueError('Circular reference detected')`; JavaScript throws `TypeError`.
 
 Exporting sandbox values counts against `max_recursion_depth` (1000 by default, shared with the call stack).
-Exceeding the remaining depth fails export with `RecursionError`;
-no partial result or host call is published. The wire format itself has no nesting limit.
+WebAssembly also limits export to 512 levels, counting the outermost container and the innermost value.
+Exceeding either limit fails export with `RecursionError` before publishing a partial result or host call.
+The wire format itself has no nesting limit.
 
 Exceptions constructed with non-string arguments, `StopIteration(...)` constructors,
 and generator completion exceptions cannot cross as graph payloads, even inside a container.

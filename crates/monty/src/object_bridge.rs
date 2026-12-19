@@ -265,8 +265,13 @@ impl GraphExporter {
                 ));
             }
         }
-        // Check depth limit before processing
-        let Ok(mut guard) = vm.recursion_guard() else {
+        // Each nested value uses several Wasm frames. Chromium can exhaust its
+        // stack unwinding an export at the default Python depth of 1000.
+        #[cfg(target_family = "wasm")]
+        let guard = vm.recursion_guard_capped(512);
+        #[cfg(not(target_family = "wasm"))]
+        let guard = vm.recursion_guard();
+        let Ok(mut guard) = guard else {
             return Err(ExportError::DepthLimit);
         };
         let vm = &mut *guard;
@@ -1325,7 +1330,7 @@ fn repr_node(value: &Value, vm: &mut VM<'_>) -> Result<MontyNode, ExportError> {
         Ok(s) => {
             // `py_repr` yields a heap `str` `Value`; extract its text and drop it.
             defer_drop!(s, vm);
-            MontyNode::Repr(s.as_str(vm).map(str::to_owned).unwrap_or_default())
+            MontyNode::Repr(s.as_str(vm).map_or_default(str::to_owned))
         }
         Err(RunError::UncatchableExc(error)) => return Err(ExportError::terminal(error, vm)),
         Err(e) => {
