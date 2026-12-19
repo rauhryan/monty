@@ -16,7 +16,7 @@
       "@pydantic/monty/wasm": ["../ts/worker/index.ts"]
     }
   },
-  "include": ["../ts", "../test-support", "."],
+  "include": ["../ts", "../test-support", "../examples/order", "."],
   // the docs snippets get their own, looser config from node_docs.spec.ts
   "exclude": ["docs"]
 }
