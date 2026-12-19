@@ -1,13 +1,12 @@
-# ruff: noqa: F401, F821, I001
-from __monty_host__ import host_coroutines
+# ruff: noqa: F821
 import asyncio
 import json
 
 TRACE = []
 
 
-def operation(name):
-    return json.loads((yield exchange(json.dumps({'phase': name}))))
+async def operation(name):
+    return json.loads(await exchange(json.dumps({'phase': name})))
 
 
 async def cleanup_exit_body(mode):

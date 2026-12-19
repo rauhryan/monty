@@ -30,7 +30,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -210,14 +210,7 @@ impl<'h> HeapReadMut<'h, List> {
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
-        let count = if step > 0 && start < stop {
-            usize::try_from((stop - start - 1) / step + 1).expect("slice length fits usize")
-        } else if step < 0 && start > stop {
-            usize::try_from((start - stop - 1).unsigned_abs() / step.unsigned_abs() + 1)
-                .expect("slice length fits usize")
-        } else {
-            0
-        };
+        let count = slice_len(start, stop, step);
 
         // Only step 1 permits resizing; other steps require one value per selected position.
         if step != 1 && items.len() != count {
@@ -619,8 +612,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Type::List.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).items.len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).items.len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
@@ -734,10 +729,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         // `__eq__` can leave them different lengths, which CPython reports as
         // not equal.
         Ok(Some(self.get(vm.heap).items.len() == other.get(vm.heap).items.len()))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).items.is_empty())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {

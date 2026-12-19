@@ -1,21 +1,17 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
 
 TRACE = []
 
 
-def request(label):
-    return (yield exchange(label))
-
-
 async def first():
     TRACE.append(['cleanup', 'first'])
-    TRACE.append(['reply', await request('first')])
+    TRACE.append(['reply', await exchange('first')])
 
 
 async def second():
     TRACE.append(['cleanup', 'second'])
-    TRACE.append(['reply', await request('second')])
+    TRACE.append(['reply', await exchange('second')])
     raise ValueError('second-failure')
 
 
@@ -25,7 +21,7 @@ async def parent():
         scope.defer(first)
         scope.defer(second)
         try:
-            await request('body')
+            await exchange('body')
         except asyncio.CancelledError as error:
             TRACE.append(['caught', str(error)])
             try:
@@ -40,4 +36,4 @@ async def parent():
     return json.dumps({'trace': TRACE, 'errors': [str(e) for e in scope.errors]})
 
 
-parent()._native1()
+asyncio.run(parent())

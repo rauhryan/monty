@@ -1092,7 +1092,7 @@ fn protocol_native_cancel_dispatch_preserves_presence() {
         let mut child = Worker::default();
         let call = start_external_call(
             &mut child,
-            "from __monty_host__ import host_coroutines\nimport asyncio\ndef body():\n    try:\n        return (yield f())\n    except Exception:\n        return 'wrong handler'\n    except asyncio.CancelledError as error:\n        return str(error)\nbody()._native1()",
+            "import asyncio\nasync def body():\n    try:\n        return await f()\n    except Exception:\n        return 'wrong handler'\n    except asyncio.CancelledError as error:\n        return str(error)\nasyncio.run(body())",
         );
         let request = frame_request(pb::client_request::Kind::ResumeCall(pb::ResumeCall {
             call_id: call.call_id,

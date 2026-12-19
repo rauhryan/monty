@@ -467,23 +467,20 @@ assert_eq!(result, MontyObject::int(42));
     identify the host receiver for routed calls and lookups, including class construction via `__call__`.
     Plain calls and lookups carry `None`.
 
-The experimental `ReplResolveFutures::resume_native` API additionally accepts an optional host cancellation reason.
-It retains the first reason and exports a terminal cancelled outcome even after guest catch-and-return, while compiler-marked cleanup can suspend for legitimate replies.
-Deferred cancellation is delivered when outermost cleanup protection ends, before another body instruction or external request.
-On this experimental route, an unresolved guest error interrupted by delivery is retained as bounded metadata in the terminal `interrupted_error` field.
-The delivered `asyncio.CancelledError` can be caught by guest code; an uncaught signal or later guest failure appears in the terminal `error` field.
-Required context exit finishes its suppression bookkeeping before delivery.
-Blocking synchronous I/O and nonterminating cleanup remain outside the delivery guarantee.
-The experimental owned-child scope adds descendant cancellation and drain; see the [asyncio limitations](../limitations/asyncio.md#experimental-owned-children).
+### Cancel a suspended REPL run
 
-For the experimental native coroutine route, call
-`ReplResolveFutures::validate_results` by reference before transferring a suspended
-execution to `resume_native` when invalid batches must leave it resumable.
-Host cancellation is applied before replies in that batch; replies to revoked
-operations are ignored, while protected cleanup replies remain deliverable.
+When the REPL yields `ReplProgress::ResolveFutures`, call `ReplResolveFutures::resume_native` with `Some(reason)`
+to cancel the run, including its live tasks.
+This works with ordinary `asyncio.run()`.
+The first reason survives a snapshot, even if the guest catches `asyncio.CancelledError` and returns.
 
-Gather first-error delivery leaves sibling lifetime obligations with the enclosing
-owned scope. Await its drain before parent cleanup, including after joining a failed group.
+If you need to retry a rejected batch, call `validate_results(&results)` before handing the suspension to `resume_native`.
+Monty applies cancellation before replies in the same batch.
+It ignores replies to revoked calls and keeps waiting for [protected cleanup](../limitations/asyncio.md#host-cancellation-and-protected-cleanup).
+Continue driving the run until it completes.
+If cancellation interrupts an exception, inspect `interrupted_error` in the terminal dictionary for the
+[exception and its visible chain](../limitations/asyncio.md#host-cancellation-and-protected-cleanup).
+Cancellation cannot preempt blocking synchronous I/O or force a cleanup loop to finish.
 
 ## Remote disconnects
 

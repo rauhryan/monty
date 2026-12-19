@@ -9,7 +9,7 @@ use ruff_python_ast::{
     InterpolatedStringElement, Keyword, Number, Operator as AstOperator, ParameterWithDefault, Pattern as AstPattern,
     Singleton, Stmt, UnaryOp,
     name::Name,
-    token::TokenKind,
+    token::{TokenKind, Tokens},
     visitor::{Visitor, walk_expr},
 };
 use ruff_python_parser::{Mode, parse_expression_range};
@@ -261,19 +261,7 @@ pub(crate) fn parse_module_with_filename_id(
         .map(Ranged::start)
         .collect();
     let mut parser = Parser::new(code, filename_id, interner, class_keyword_offsets, future_annotations);
-    let mut body = parsed.into_syntax().body;
-    // A reserved compiler directive, only as the first module statement.
-    // It is not a stdlib import and never binds a guest value.
-    if let Some(Stmt::ImportFrom(import)) = body.first()
-        && import.level == 0
-        && import.module.as_ref().is_some_and(|m| m.as_str() == "__monty_host__")
-        && import.names.len() == 1
-        && import.names[0].name.id.as_str() == "host_coroutines"
-        && import.names[0].asname.is_none()
-    {
-        parser.host_coroutines = true;
-        body.remove(0);
-    }
+    let body = parsed.into_syntax().body;
     let nodes = parser.parse_statements(body)?;
     Ok(ParsedModule {
         nodes,
@@ -306,7 +294,7 @@ pub(crate) fn parse_expression_with_interner(
     }
     let parsed = parse_expression_range(code, TextRange::new(start, end))
         .map_err(|e| ParseError::syntax(e.error.to_string(), code_range(filename_id, e.range())))?;
-    if let Some(range) = trailing_indent(code) {
+    if let Some(range) = trailing_indent(code, parsed.tokens()) {
         return Err(ParseError::syntax(
             "Unexpected indentation",
             code_range(filename_id, range),
@@ -334,13 +322,13 @@ pub(crate) fn reject_leading_bom(code: &str, start: TextSize, filename_id: Strin
     }
 }
 
-/// The last line of an `eval()` source when it holds only indentation, which
-/// CPython's tokenizer rejects as an unexpected indent but ruff accepts.
+/// Finds a final indentation-only line in an `eval()` or `literal_eval()` input.
+/// CPython raises an unexpected-indentation error for that line. Ruff accepts it.
 ///
 /// A final line with no newline after it is not blank to CPython, so its
 /// indentation counts. A form feed resets the column, as in CPython, and a line
 /// continued by a backslash is not a new line at all.
-fn trailing_indent(code: &str) -> Option<TextRange> {
+pub(crate) fn trailing_indent(code: &str, tokens: &Tokens) -> Option<TextRange> {
     let line_start = code.rfind(['\n', '\r'])? + 1;
     let line = &code[line_start..];
     let column = line.chars().try_fold(0usize, |column, c| match c {
@@ -349,11 +337,14 @@ fn trailing_indent(code: &str) -> Option<TextRange> {
         '\x0c' => Some(0),
         _ => None,
     })?;
-    let continued = code[..line_start].trim_end_matches(['\n', '\r']).ends_with('\\');
-    (column > 0 && !continued).then(|| {
-        let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
-        TextRange::at(start, TextSize::of(line))
-    })
+    if column == 0 {
+        return None;
+    }
+    let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
+    // Ruff emits a newline token even after a comment, but skips an escaped newline.
+    let newline = tokens.before(start).last()?;
+    (newline.end() == start && matches!(newline.kind(), TokenKind::Newline | TokenKind::NonLogicalNewline))
+        .then(|| TextRange::at(start, TextSize::of(line)))
 }
 
 /// [`check_source_nesting`] for a host vetting a snippet before compiling it,
@@ -442,9 +433,7 @@ pub struct Parser<'a, 'i> {
     generator_scope: Option<bool>,
     comprehension_kind: Option<&'static str>,
     in_generator_expression: bool,
-    /// Explicit compiler dialect, separate from asyncio.
-    host_coroutines: bool,
-    /// Whether the current lexical function is async, in either execution mode.
+    /// Whether the current lexical function is async.
     async_body: bool,
     /// Ascending source offsets of every `class` keyword, taken from the lexer.
     ///
@@ -519,7 +508,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             generator_scope: None,
             comprehension_kind: None,
             in_generator_expression: false,
-            host_coroutines: false,
             async_body: false,
             class_keyword_offsets,
             future_imports: FutureImports {
@@ -1069,7 +1057,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let position = self.convert_range(range);
                 if level == 0 && module.as_ref().is_some_and(|m| m.as_str() == "__monty_host__") {
                     return Err(ParseError::syntax(
-                        "host_coroutines must be the first module statement without aliases",
+                        "__monty_host__ is no longer supported. Use ordinary async functions or generators",
                         position,
                     ));
                 }
@@ -1244,13 +1232,9 @@ impl<'a, 'i> Parser<'a, 'i> {
         let outer_scope = self.generator_scope.replace(false);
         let outer_async_body = self.async_body;
         self.async_body = function.is_async;
-        if function.is_async {
-            self.generator_scope = Some(self.host_coroutines);
-        }
         let body = self.in_qualname_scope(name.name_id, true, |parser| parser.parse_statements(function.body))?;
         let is_generator = self.generator_scope.unwrap_or(false);
         self.generator_scope = outer_scope;
-        let is_async = function.is_async && !self.host_coroutines;
         self.async_body = outer_async_body;
 
         Ok((
@@ -1258,7 +1242,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 name,
                 signature,
                 body,
-                is_async,
+                is_async: function.is_async,
                 is_generator,
                 annotate,
                 is_annotate: false,
@@ -2239,30 +2223,11 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(a.range),
                     ));
                 }
-                if self.host_coroutines && (!self.async_body || self.generator_scope.is_none()) {
-                    return Err(ParseError::syntax(
-                        "host await requires an async def body; comprehensions and lambdas are unsupported",
-                        self.convert_range(a.range),
-                    ));
-                }
                 let value = self.parse_expression(*a.value)?;
-                Ok(ExprLoc::new(
-                    self.convert_range(a.range),
-                    if self.host_coroutines && self.async_body {
-                        Expr::YieldFrom(Box::new(value))
-                    } else {
-                        Expr::Await(Box::new(value))
-                    },
-                ))
+                Ok(ExprLoc::new(self.convert_range(a.range), Expr::Await(Box::new(value))))
             }
             AstExpr::Yield(y) => {
                 let position = self.convert_range(y.range);
-                if self.host_coroutines && self.async_body {
-                    return Err(ParseError::syntax(
-                        "async generators are unsupported in the host dialect",
-                        position,
-                    ));
-                }
                 let Some(seen) = &mut self.generator_scope else {
                     return Err(ParseError::syntax(
                         self.comprehension_kind.map_or_else(
@@ -2408,7 +2373,8 @@ impl<'a, 'i> Parser<'a, 'i> {
                         } else {
                             // Integer too large for i64, parse string representation as BigInt.
                             // Handles radix prefixes (0x, 0o, 0b) and underscores.
-                            let bi = parse_int_literal(&i.to_string(), position)?;
+                            let bi =
+                                parse_int_literal(&i.to_string()).map_err(|msg| ParseError::syntax(msg, position))?;
                             let long_int_id = self.interner.intern_long_int(bi);
                             Literal::LongInt(long_int_id)
                         }
@@ -3603,8 +3569,7 @@ impl ParseError {
 /// Check digit limit before the expensive O(n^2) decimal BigInt parse.
 /// Only decimal is limited — hex/octal/binary use O(n) algorithms and are handled above.
 ///
-/// Returns `ParseError` if the string cannot be parsed.
-fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError> {
+pub(crate) fn parse_int_literal(s: &str) -> Result<BigInt, String> {
     // Remove underscores (Python allows them as digit separators)
     let cleaned: String = s.chars().filter(|c| *c != '_').collect();
     let cleaned = cleaned.as_str();
@@ -3614,9 +3579,8 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
         let prefix = &cleaned[..2];
         let digits = &cleaned[2..];
 
-        let from_radix = |radix: u32| -> Result<BigInt, ParseError> {
-            BigInt::from_str_radix(digits, radix)
-                .map_err(|e| ParseError::syntax(format!("invalid integer literal: {s:?}, error: {e}"), position))
+        let from_radix = |radix: u32| {
+            BigInt::from_str_radix(digits, radix).map_err(|e| format!("invalid integer literal: {s:?}, error: {e}"))
         };
 
         match prefix.to_ascii_lowercase().as_str() {
@@ -3628,19 +3592,21 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
     }
 
     // Default to decimal
-    let digit_count = cleaned.bytes().filter(u8::is_ascii_digit).count();
+    check_decimal_literal_digits(cleaned.bytes().filter(u8::is_ascii_digit).count())?;
+    cleaned
+        .parse::<BigInt>()
+        .map_err(|e| format!("invalid integer literal {s:?}, error: {e}"))
+}
+
+/// Checks the decimal limit for a Python integer literal.
+pub(crate) fn check_decimal_literal_digits(digit_count: usize) -> Result<(), String> {
     if digit_count > INT_MAX_STR_DIGITS {
-        Err(ParseError::syntax(
-            format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
-                 value has {digit_count} digits; consider hexadecimal for large integer literals"
-            ),
-            position,
+        Err(format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
+             value has {digit_count} digits; consider hexadecimal for large integer literals"
         ))
     } else {
-        cleaned
-            .parse::<BigInt>()
-            .map_err(|e| ParseError::syntax(format!("invalid integer literal {s:?}, error: {e}"), position))
+        Ok(())
     }
 }
 

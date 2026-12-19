@@ -1,12 +1,7 @@
-# ruff: noqa: F401, F821
-from __monty_host__ import host_coroutines
+# ruff: noqa: F821
 import asyncio
 
 TRACE = []
-
-
-def operation(name):
-    return (yield exchange(name))
 
 
 async def cancel_during_cleanup(mode):
@@ -19,14 +14,14 @@ async def cancel_during_cleanup(mode):
             raise original
         finally:
             assert original is alias
-            await operation('cleanup')
+            await exchange('cleanup')
             assert original is alias
     except asyncio.CancelledError as signal:
         assert str(signal) == 'FIRST'
         TRACE.append('caught')
         if mode == 'uncaught':
             raise
-        await operation('recovery')
+        await exchange('recovery')
         nested = []
         for i in range(32):
             nested = [nested]

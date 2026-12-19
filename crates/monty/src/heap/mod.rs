@@ -21,6 +21,8 @@ use serde::{de::Error as _, ser::SerializeStruct};
 
 use crate::{
     asyncio::{Awaiter, ExternalFutureState, GatherState, TaskFutureState, WaitFutureState},
+    dump_upgrade::legacy_hash_width,
+    hash::HashWidth,
     types::{ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
     value::Value,
 };
@@ -1177,6 +1179,8 @@ impl<'de> serde::Deserialize<'de> for UnsafeHeapData {
 /// The execution state owns the resource tracker separately from the arena.
 #[derive(Debug)]
 pub(crate) struct Heap {
+    /// Hash encoding shared by all values in this session, including after a restore.
+    pub(crate) hash_width: HashWidth,
     /// Paged storage for heap entries with integrated free list.
     entries: StableHeap<HeapEntry>,
     /// Number of entries currently flagged [`Purple`](CcColor::Purple) — i.e.,
@@ -1285,8 +1289,9 @@ impl ContainsHeap for TrackedHeap {
 
 impl serde::Serialize for TrackedHeap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("Heap", 6)?;
+        let mut state = serializer.serialize_struct("Heap", 7)?;
         state.serialize_field("entries", &self.heap.entries)?;
+        state.serialize_field("hash_width", &self.heap.hash_width)?;
         state.serialize_field("tracker", &self.tracker)?;
         state.serialize_field("purple_count", &self.heap.purple_count)?;
         state.serialize_field("allocations_since_gc", &self.heap.allocations_since_gc.get())?;
@@ -1300,6 +1305,8 @@ impl<'de> serde::Deserialize<'de> for TrackedHeap {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
         struct HeapFields {
+            #[serde(default)]
+            hash_width: Option<HashWidth>,
             entries: StableHeap<HeapEntry>,
             tracker: ResourceTracker,
             purple_count: usize,
@@ -1315,9 +1322,10 @@ impl<'de> serde::Deserialize<'de> for TrackedHeap {
             boundary_index,
             host_type_index,
         } = restore_entries(&mut entries).map_err(D::Error::custom)?;
-        Ok(Self {
+        let mut heap = Self {
             tracker: fields.tracker,
             heap: Heap {
+                hash_width: fields.hash_width.unwrap_or(HashWidth::Portable),
                 entries,
                 purple_count: fields.purple_count,
                 allocations_since_gc: Cell::new(fields.allocations_since_gc),
@@ -1329,7 +1337,11 @@ impl<'de> serde::Deserialize<'de> for TrackedHeap {
                 boundary_index,
                 host_type_index,
             },
-        })
+        };
+        if fields.hash_width.is_none() {
+            heap.heap.hash_width = legacy_hash_width(&mut heap.heap);
+        }
+        Ok(heap)
     }
 }
 
@@ -1433,6 +1445,7 @@ impl Heap {
     /// Creates an arena with capacity for the expected globals.
     pub fn new(capacity: usize) -> Self {
         let this = Self {
+            hash_width: HashWidth::Portable,
             entries: StableHeap::with_capacity(capacity),
             purple_count: 0,
             allocations_since_gc: Cell::new(0),

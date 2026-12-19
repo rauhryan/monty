@@ -16,6 +16,11 @@ on:
 
 permissions: {}
 
+# Superseded PR revisions can otherwise occupy runners long after a fix is pushed.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   COLUMNS: 150
   UV_FROZEN: '1'
@@ -23,6 +28,8 @@ env:
   LLVM_COV_IGNORE_FILENAME_REGEX: '(tests/|test_cases/|/tests\.rs$$)'
   # PR-scoped caches share the repository quota and can evict main's reusable caches.
   SAVE_CI_CACHE: ${{ github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Save CI cache') }}
+  # the commit of pydantic/rustdoc-markdown which writes the Rust API reference in docs/api/rust
+  RUSTDOC_MARKDOWN_REV: 7beb003baffce80438b095b0d9a284dd0a175621
 
 jobs:
   lint:
@@ -121,18 +128,17 @@ jobs:
       - name: Check the type checker warm-up snippet is in sync
         run: make check-type-check-warm-up
 
-      # rustdoc JSON is nightly-only and format-unstable, so the API reference
-      # is generated with the exact nightly matching monty-apidoc's pinned
-      # `rustdoc-types` (see crates/monty-apidoc/src/main.rs)
-      - name: Install the nightly pinned for rustdoc JSON
-        run: rustup toolchain install nightly-2026-08-31 --profile minimal
+      # rustdoc JSON is nightly-only and format-unstable, so each commit of
+      # rustdoc-markdown reads the output of one nightly, which it names
+      - name: Install rustdoc-markdown and the nightly it reads rustdoc JSON from
+        run: |
+          cargo install --locked --git https://github.com/pydantic/rustdoc-markdown --rev "$RUSTDOC_MARKDOWN_REV"
+          rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal
 
       # the pages are not checked in (publish-docs below pushes them to the
       # `docs-source` branch); this only proves generation still succeeds
       - name: Generate the Rust API reference
         run: make generate-api-docs
-
-      - run: cargo test -p monty-apidoc
 
   # Keep the interpreter's feature builds separate from the default-feature crate tests.
   test-rust:
@@ -424,6 +430,7 @@ jobs:
             --output-file coverage-reports/merged.info
 
       - uses: codecov/codecov-action@v7.1.1
+        if: github.repository == 'pydantic/monty'
         with:
           files: coverage-reports/merged.info
           disable_search: true
@@ -431,6 +438,7 @@ jobs:
           name: rust-coverage
 
       - uses: getsentry/coverage-action@0.4.4
+        if: github.repository == 'pydantic/monty'
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: coverage-reports/merged.info
@@ -664,6 +672,8 @@ jobs:
       - test-js-musl-packages
       - test-js-browser-package
       - test-browser
+      - test-concurrency
+      - miri
       - bench-test
       - fuzz
     runs-on: ubuntu-latest
@@ -674,7 +684,7 @@ jobs:
           jobs: ${{ toJSON(needs) }}
           # Match the full-build condition below; unexpected skips must still fail the check.
           allowed-skips: >-
-            ${{ (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)) && '[]' || '["test-js-packages", "test-js-musl-packages", "test-js-browser-package"]' }}
+            ${{ (startsWith(github.ref, 'refs/tags/') || (github.repository == 'pydantic/monty' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)) && '[]' || '["test-js-packages", "test-js-musl-packages", "test-js-browser-package"]' }}
 
   # Publish the docs source read by pydantic/unified-docs: docs/, mkdocs.yml,
   # the Python package (for the `::: pydantic_monty` autodoc block) and the
@@ -684,7 +694,7 @@ jobs:
   # the site; with no source pin it resolves monty to the branch tip.
   publish-docs:
     needs: [check, inspect-python-assets]
-    if: success() && github.ref == 'refs/heads/main'
+    if: success() && github.repository == 'pydantic/monty' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     # the branch is force-pushed as a whole, so a slower run for an older
@@ -706,10 +716,6 @@ jobs:
         with:
           toolchain: stable
 
-      # rustdoc JSON is nightly-only and format-unstable, see the lint job
-      - name: Install the nightly pinned for rustdoc JSON
-        run: rustup toolchain install nightly-2026-08-31 --profile minimal
-
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
@@ -721,6 +727,12 @@ jobs:
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
           save-cache: ${{ env.SAVE_CI_CACHE }}
+
+      # see the lint job
+      - name: Install rustdoc-markdown and the nightly it reads rustdoc JSON from
+        run: |
+          cargo install --locked --git https://github.com/pydantic/rustdoc-markdown --rev "$RUSTDOC_MARKDOWN_REV"
+          rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal
 
       - name: Generate the Rust API reference
         run: make generate-api-docs
@@ -826,8 +838,8 @@ jobs:
   # Build extension wheels and one runtime wheel for every supported platform
   build:
     name: build on ${{ matrix.os }} (${{ matrix.target }} - ${{ matrix.manylinux || 'auto' }})
-    # only run on push to main, on tags, or if 'Full Build' label is present
-    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)
+    # Forks opt into the release matrix with the Full Build label, a tag or a manual release build.
+    if: startsWith(github.ref, 'refs/tags/') || (github.repository == 'pydantic/monty' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)
     strategy:
       fail-fast: false
       matrix:
@@ -1083,7 +1095,7 @@ jobs:
   release-python:
     name: release to PyPI
     needs: [check, inspect-python-assets, test-builds-arch, test-builds-os]
-    if: success() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_release))
+    if: success() && github.repository == 'pydantic/monty' && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_release))
     runs-on: ubuntu-latest
 
     environment:
@@ -1126,7 +1138,7 @@ jobs:
   release-crates:
     name: release to crates.io
     needs: [check, release-python]
-    if: success() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_release))
+    if: success() && github.repository == 'pydantic/monty' && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_release))
     runs-on: ubuntu-latest
 
     environment:
@@ -1221,8 +1233,8 @@ jobs:
   build-js-binaries:
     name: build JS addon - ${{ matrix.settings.triple }}
     runs-on: ${{ matrix.settings.host }}
-    # only run on push to main, on tags, or if 'Full Build' label is present
-    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)
+    # Forks opt into the release matrix with the Full Build label, a tag or a manual release build.
+    if: startsWith(github.ref, 'refs/tags/') || (github.repository == 'pydantic/monty' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)
 
     strategy:
       fail-fast: false
@@ -1360,6 +1372,38 @@ jobs:
           if-no-files-found: error
     env:
       CARGO_INCREMENTAL: '1'
+
+  test-concurrency:
+    name: Replay native and Wasm snapshots
+    needs: build-wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/install-js
+        with:
+          node-version: 26
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: wasm-bindings
+          path: crates/monty-js/dist/worker
+
+      - name: Build native transport
+        run: cargo build --locked -p monty --example concurrency_transport
+
+      - name: Restore each suspension on both runtimes
+        run: python tools/concurrency/run.py cross-replay --native target/debug/examples/concurrency_transport
 
   test-browser:
     name: test browser
@@ -1574,7 +1618,7 @@ jobs:
       - test-js-browser-package
       - test-browser
       - release-python
-    if: success() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_release))
+    if: success() && github.repository == 'pydantic/monty' && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.run_release))
     permissions:
       id-token: write
     steps:
@@ -1601,7 +1645,18 @@ jobs:
             echo "Publishing pre-release with 'next' tag"
             TAG_ARG=(--tag next)
           fi
+          # npm rejects a version that already exists, so a retry after a partial
+          # publish must skip the packages that the earlier attempt published.
+          publish() {
+            local spec
+            spec=$(tar -xOzf "$1" package/package.json | jq -r '.name + "@" + .version')
+            if [[ -n "$(npm view "$spec" version 2>/dev/null)" ]]; then
+              echo "Skipping $spec: already on npm"
+              return
+            fi
+            npm publish "$1" --provenance --access public "${TAG_ARG[@]}"
+          }
           for tarball in ./package-tarballs/monty-{darwin,linux,win32}-*.tgz; do
-            npm publish "$tarball" --provenance --access public "${TAG_ARG[@]}"
+            publish "$tarball"
           done
-          npm publish ./package-tarballs/monty-main.tgz --provenance --access public "${TAG_ARG[@]}"
+          publish ./package-tarballs/monty-main.tgz

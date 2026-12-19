@@ -103,7 +103,7 @@ pub(crate) fn call(vm: &mut VM<'_>, function: AnyioFunctions, args: ArgValues) -
         AnyioFunctions::CancelScope => {
             let ScopeArgs { shield } = ScopeArgs::from_args(args, vm)?;
             defer_drop!(shield, vm);
-            let shield = shield.py_bool(vm)?;
+            let shield = shield.py_bool_sync(vm)?;
             Ok(CallResult::Value(vm.new_anyio_scope(shield)?))
         }
         AnyioFunctions::ScopeEnter => {

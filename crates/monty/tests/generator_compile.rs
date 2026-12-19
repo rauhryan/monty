@@ -1,11 +1,11 @@
-//! Compiler-only checks may run before the protected heap hooks are approved.
-//! No test here executes a generator or allocates a Generator heap payload.
+//! Lexical scope and compilation checks for generators and async functions.
 use monty::MontyRun;
 use monty_types::{CompileOptions, ExcType};
 
 #[test]
-fn milestone_sources_compile() {
+fn generator_fixtures_compile() {
     for source in [
+        include_str!("fixtures/concurrency/async_contexts/guest.py"),
         include_str!("fixtures/concurrency/generators/basic.py"),
         include_str!("fixtures/concurrency/generators/lexical.py"),
         include_str!("fixtures/concurrency/generators/single_cut.py"),
@@ -117,42 +117,19 @@ fn comprehension_outer_iterables_require_enclosing_function() {
     }
 }
 
-/// The explicit dialect is scoped to one compilation and rejects unsupported surfaces.
+/// Old programs must fail at compilation instead of silently changing how they run
+/// or asking the host to provide the former directive as a Python module.
 #[test]
-fn host_async_dialect_boundaries() {
-    let directive = "from __monty_host__ import host_coroutines\n";
-    for body in [
-        "async def f():\n    yield 1",
-        "async def f():\n    yield from g()",
-        "async def f():\n    return [await g() for x in [1]]",
-        "def f():\n    return await g()",
-        "await g()",
+fn retired_coroutine_directive_is_a_syntax_error() {
+    for source in [
+        "from __monty_host__ import host_coroutines\nasync def f():\n    return 1",
+        "from __monty_host__ import host_coroutines as coroutines",
         "def f():\n    from __monty_host__ import host_coroutines",
         "pass\nfrom __monty_host__ import host_coroutines",
     ] {
-        let source = format!("{directive}{body}");
-        assert!(
-            MontyRun::new(source.clone(), "host.py", vec![], CompileOptions::default()).is_err(),
-            "{source}"
-        );
+        let error = MontyRun::new(source.to_owned(), "host.py", vec![], CompileOptions::default()).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::SyntaxError, "{source}");
     }
-    for source in [
-        include_str!("fixtures/concurrency/async_contexts/guest.py").to_owned(),
-        format!(
-            "{directive}{}",
-            include_str!("fixtures/concurrency/generator_scopes/unwind_bodies.py")
-        ),
-    ] {
-        MontyRun::new(source, "host.py", vec![], CompileOptions::default()).unwrap();
-    }
-    // A separate ordinary compile still uses native Coroutine/await.
-    MontyRun::new(
-        "async def f():\n    return 1\nawait f()".to_owned(),
-        "native.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap();
 }
 
 /// Async context syntax must not inherit permission across lexical function/class boundaries.

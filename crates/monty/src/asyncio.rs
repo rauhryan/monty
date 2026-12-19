@@ -160,7 +160,7 @@ pub(crate) struct ExternalFuture {
     /// Lexical AnyIO scope carrier; no host-settleable registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_scope: Option<Box<CancelScope>>,
-    /// Experimental internal queue token or single-delivery queue operation.
+    /// Shared storage for public queues and private queue tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<Box<GuestQueue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -389,7 +389,7 @@ interface worker {
 
     /// Settled external futures and the one arena their values index.
     record futures-request {
-        /// Experimental single native task host cancellation; absent leaves ordinary awaits unchanged.
+        /// Cancel the suspended run before applying replies. The first reason wins, including an empty string.
         native-cancel: option<string>,
         results: list<future-result>,
         values: arena,

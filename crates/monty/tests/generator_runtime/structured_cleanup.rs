@@ -1,4 +1,4 @@
-//! Experimental coroutine scopes, context managers and structured cleanup ownership.
+//! Generator scopes, async context managers and structured cleanup ownership.
 
 use monty::{Dump, ReplProgress, Session, SessionRef, dump};
 use monty_types::{ExtFunctionResult, MontyObject, PrintWriter};
@@ -178,56 +178,92 @@ None
     assert_eq!(output.counts["token"], 1, "queued error and cyclic frames released");
 }
 
-/// Host syntax uses the same owner graph through pending returns and exceptions.
+/// Check ownership with a local echo, then suspend at every exchange with the
+/// same guest assertions for effect order, exception identity and exit paths.
+fn check_async_context(source: &str, expected_calls: usize) -> monty::RefCountOutput {
+    let output = checked_run(&format!("async def exchange(label):\n    return label\n{source}"));
+    let mut progress = new_repl()
+        .feed_start(
+            source,
+            vec![("exchange".into(), MontyObject::function("exchange", None))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    for _ in 0..expected_calls {
+        let call = progress.into_function_call().unwrap();
+        let reply = MontyObject::string(call.args.arg(0).unwrap().as_str().unwrap());
+        let id = call.call_id;
+        progress = call
+            .resume_pending(PrintWriter::Disabled)
+            .unwrap()
+            .into_resolve_futures()
+            .unwrap()
+            .resume(vec![(id, ExtFunctionResult::Return(reply))], PrintWriter::Disabled)
+            .unwrap();
+    }
+    progress.into_complete().unwrap();
+    output
+}
+
+/// A pending return or body exception survives a failing audit and a final release.
 #[test]
-fn host_async_context_normal_error_return_and_suppression() {
+fn async_context_normal_error_return_and_suppression() {
     let library = include_str!("../fixtures/concurrency/async_contexts/guest.py");
     let source = format!(
         "{library}\n{}",
         r"
+import asyncio
 token = []
 token.append(token)
+
+async def effect(payload):
+    assert payload == requests.pop(0)
+    assert await exchange(payload[0]) == payload[0]
+    if payload[0] == 'audit-release':
+        raise ValueError('cleanup-failed')
+    if payload[0] == 'use' and mode == 'catch':
+        raise ValueError('cancel')
+    if payload[0] in ('acquire', 'use'):
+        return token
+
 for mode in ['normal', 'return', 'error', 'suppress', 'catch']:
     events = []
     failures = []
-    g = cart(events, failures, mode)
+    requests = [['scope-enter', 50], ['acquire']]
+    if mode in ('normal', 'catch'):
+        requests.append(['use', token])
+    requests.extend([['audit-release', token], ['release', token]])
+    work = cart(events, failures, mode)
     assert events == []
-    assert next(g) == ['scope-enter', 50]
-    assert g.send(None) == ['acquire']
-    request = g.send(token)
-    if mode == 'normal' or mode == 'catch':
-        assert request == ['use', token]
-        request = g.throw(ValueError('cancel')) if mode == 'catch' else g.send(token)
-    assert request == ['audit-release', token]
-    assert g.throw(ValueError('cleanup-failed')) == ['release', token]
     try:
-        g.send(None)
-        assert False
-    except StopIteration as done:
+        result = asyncio.run(work)
+        assert mode != 'error'
         if mode == 'suppress':
-            assert done.value == 'suppressed'
+            assert result == 'suppressed'
         elif mode == 'catch':
-            assert done.value == 'caught'
+            assert result == 'caught'
         else:
-            assert done.value is token
+            assert result is token
     except ValueError as error:
         assert mode == 'error' and str(error) == 'body-failed'
+    assert requests == []
     assert failures == ['cleanup-failed']
-    assert len(events) == 2
-    g = events = failures = request = None
+    cause = 'body-failed' if mode in ('error', 'suppress') else None
+    assert events == [['enter', 50], ['exit', cause]]
+    work = result = events = failures = None
 cart = Timebox = effect = None
 None
 "
     );
-    let output = checked_run(&source);
+    // Each mode enters, acquires, audits and releases. Two also use the handle.
+    let output = check_async_context(&source, 5 * 4 + 2);
     assert_eq!(output.counts["token"], 2, "one global and one self edge");
 }
 
 /// Original/restored context and continuation cycles are released before teardown.
 #[test]
-fn host_async_context_original_restored_disposal() {
+fn generator_scope_original_restored_disposal() {
     let setup = r"
-from __monty_host__ import host_coroutines
 events = []
 token = None
 g = None
@@ -244,24 +280,29 @@ def pause(where):
 class C:
     def __init__(self, value):
         self.value = value
-    async def __aenter__(self):
-        await pause('entry')
+    def enter(self):
+        yield from pause('entry')
         return self
-    async def __aexit__(self, typ, value, tb):
-        assert tb is None
-        if value is not None:
-            assert value.args[0] is token
+    def exit(self, error):
+        if error is not None:
+            assert error.args[0] is token
         events.append('exit')
-        await pause('exit')
+        yield from pause('exit')
         events.append('finished')
-        return False
 
-async def work(mode):
-    async with C(token) as scope:
+def work(mode):
+    scope = yield from C(token).enter()
+    failure = None
+    try:
         assert scope.value is token
         if mode == 'return':
             return token
-        await pause('body')
+        yield from pause('body')
+    except ValueError as error:
+        failure = error
+        raise
+    finally:
+        yield from scope.exit(failure)
 ";
     for (stage, cut) in [
         ("new", "g = work('return')"),
@@ -306,7 +347,7 @@ async def work(mode):
     }
 }
 
-/// A host-dialect compile must not replace default Coroutine/asyncio semantics.
+/// Ordinary coroutine results keep gather argument order.
 #[test]
 fn native_async_scheduler_still_works() {
     checked_run(
@@ -324,21 +365,23 @@ None
 
 /// Normal fallthrough, loop exits, nested managers and protected target binding.
 #[test]
-fn host_async_context_nonlocal_and_binding_paths() {
-    checked_run(
-        r"
-from __monty_host__ import host_coroutines
+fn async_context_nonlocal_and_binding_paths() {
+    let source = r"
+import asyncio
 events = []
-def effect(value):
-    yield value
 class C:
     def __init__(self, label):
         self.label = label
     async def __aenter__(self):
         return [1, 2]
     async def __aexit__(self, typ, value, tb):
+        assert tb is None
+        if self.label == 'unpack':
+            assert typ is ValueError and isinstance(value, ValueError)
+        else:
+            assert typ is None and value is None
         events.append(self.label)
-        await effect(self.label)
+        assert await exchange(self.label) == self.label
         return False
 async def work(mode):
     for i in [1, 2]:
@@ -351,32 +394,21 @@ async def work(mode):
     return 'done'
 for mode in ['normal', 'continue', 'break']:
     events = []
-    g = work(mode)
-    assert next(g) == 'b'
-    assert g.send(None) == 'a'
-    if mode != 'break':
-        assert g.send(None) == 'b'
-        assert g.send(None) == 'a'
-    try:
-        g.send(None)
-        assert False
-    except StopIteration as done:
-        assert done.value == 'done'
+    assert asyncio.run(work(mode)) == 'done'
     assert events == (['b', 'a'] if mode == 'break' else ['b', 'a', 'b', 'a'])
 async def bad_target():
     async with C('unpack') as (a, b, c):
         assert False
-g = bad_target()
-assert next(g) == 'unpack'
 try:
-    g.send(None)
+    asyncio.run(bad_target())
     assert False
 except ValueError:
     pass
 assert events[-1] == 'unpack'
 None
-",
-    );
+";
+    // Normal and continue exit both contexts twice, break once, then unpack fails.
+    check_async_context(source, 4 + 4 + 2 + 1);
 }
 
 /// Combined scopes own pending completions, deferred handles and cyclic task frames.
@@ -436,15 +468,13 @@ fn abandoned_scope_releases_pending_exits_and_deferred_handles() {
         let mut repl = new_repl();
         let library = if stage == "active-child" {
             library.replace(
-                "        hold = await tg.operation",
-                "        global saved_events\n        saved_events = state['events'][:]\n        host()\n        hold = await tg.operation",
+                "    hold = yield from tg.operation",
+                "    global saved_events\n    saved_events = state['events'][:]\n    host()\n    hold = yield from tg.operation",
             )
         } else {
             library.to_owned()
         };
-        let setup = format!(
-            "{library}\n{driver}\n{helpers}\ndef adapt(body):\n    return body\nstate = token = saved_events = None"
-        );
+        let setup = format!("{library}\n{driver}\n{helpers}\nstate = token = saved_events = None");
         repl.feed_run(
             &setup,
             vec![("host".to_owned(), MontyObject::function("host", None))],
@@ -489,8 +519,6 @@ fn cancellation_releases_queued_acquisition_before_cleanup() {
     let output = checked_run(&format!(
         "{library}\n{driver}\n{helpers}\n{}",
         r"
-def adapt(body):
-    return body
 token = []
 state = new_driver('normal')
 park_children()
@@ -559,9 +587,7 @@ fn abandoned_nested_exits_release_pending_cancellation() {
     ] {
         let mut repl = new_repl();
         repl.feed_run(
-            &format!(
-                "{library}\n{driver}\n{helpers}\ndef adapt(body):\n    return body\nstate = token = saved_events = None"
-            ),
+            &format!("{library}\n{driver}\n{helpers}\nstate = token = saved_events = None"),
             vec![("host".to_owned(), MontyObject::function("host", None))],
             PrintWriter::Stdout,
         )
@@ -600,8 +626,6 @@ fn nested_cleanup_keeps_aliases_until_cancellation_dispatch() {
     let output = checked_run(&format!(
         "{library}\n{driver}\n{helpers}\n{}",
         r"
-def adapt(body):
-    return body
 token = []
 state = new_driver('nested')
 step()
@@ -660,10 +684,11 @@ fn abandoned_scope_releases_context_and_rejected_inputs() {
     ] {
         let mut repl = new_repl();
         repl.feed_run(
-            &format!("{library}\n{driver}\n{helpers}\n{fixture}\ndef adapt(body):\n    return body\nstate = token = saved_events = stage = None"),
+            &format!("{library}\n{driver}\n{helpers}\n{fixture}\nstate = token = saved_events = stage = None"),
             vec![("host".to_owned(), MontyObject::function("host", None))],
             PrintWriter::Stdout,
-        ).unwrap();
+        )
+        .unwrap();
         let baseline = repl.heap_entry_count();
         let source = format!(
             "token = []\ntoken.append(token)\nstate = new_driver('normal')\nstage = '{stage}'\n{}",
@@ -695,8 +720,6 @@ fn rejected_spawn_releases_inputs_and_keeps_deferred_handles() {
     let output = checked_run(&format!(
         "{library}\n{driver}\n{helpers}\n{fixture}\n{}",
         r"
-def adapt(body):
-    return body
 stage = None
 token = []
 state = new_driver('normal')
@@ -733,7 +756,7 @@ fn coordinator_heap_stays_bounded_across_restore_and_abandonment() {
         include_str!("../fixtures/concurrency/coordinator_stress/coordinator.py"),
         include_str!("../fixtures/concurrency/coordinator_stress/stress_workload.py"),
         include_str!("../fixtures/concurrency/coordinator_stress/ownership.py"),
-        "def adapt(body):\n    return body\nstate = None",
+        "state = None",
     ]
     .join("\n");
     for (stage, prepare) in [
@@ -781,27 +804,33 @@ fn coordinator_heap_stays_bounded_across_restore_and_abandonment() {
     }
 }
 
-/// The concurrent-I/O slice uses one host-mode parent and two Rust-owned child
-/// generator chains. Verify live ownership before heap teardown, including the
+/// Verify live ownership of the parent and two gathered child coroutines, including the
 /// partially joined cut and repeated lifecycles on the same REPL.
 #[test]
 fn concurrent_io_live_ownership() {
     let mut repl = new_repl();
     repl.feed_run(
-        include_str!("../fixtures/concurrency/concurrent_io/wrappers.py"),
-        vec![],
+        r"
+import asyncio
+CLEAN = []
+async def operation(label):
+    cycle = []
+    cycle.append(cycle)
+    try:
+        return [label, await exchange(label)]
+    finally:
+        CLEAN.append(label)
+async def parent():
+    return await asyncio.gather(operation('A'), operation('B'))
+",
+        vec![("exchange".into(), MontyObject::function("exchange", None))],
         PrintWriter::Stdout,
     )
     .unwrap();
-    repl.feed_run(
-        "from __monty_host__ import host_coroutines\nimport json\nCLEAN = []\ndef request(label):\n    return (yield exchange(label))\nasync def operation(label):\n    cycle = []\n    cycle.append(cycle)\n    try:\n        return [label, await request(label)]\n    finally:\n        CLEAN.append(label)\nasync def parent():\n    return await asyncio.gather(child(operation('A')), child(operation('B')))",
-        vec![("exchange".into(), MontyObject::function("exchange", None))],
-        PrintWriter::Stdout,
-    ).unwrap();
     let baseline = repl.heap_entry_count();
     for iteration in 0..12 {
         let mut progress = repl
-            .feed_start("parent()._native1()", vec![], PrintWriter::Stdout)
+            .feed_start("asyncio.run(parent())", vec![], PrintWriter::Stdout)
             .unwrap();
         let mut ids = Vec::new();
         while let ReplProgress::FunctionCall(call) = progress {
@@ -884,18 +913,12 @@ fn concurrent_io_child_scope_ownership() {
     ] {
         let mut repl = new_repl();
         repl.feed_run(
-            include_str!("../fixtures/concurrency/concurrent_io/wrappers.py"),
-            vec![],
-            PrintWriter::Stdout,
-        )
-        .unwrap();
-        repl.feed_run(
             include_str!("../fixtures/concurrency/concurrent_io/scope.py"),
             vec![],
             PrintWriter::Stdout,
         )
         .unwrap();
-        let definitions = fixture.replace("parent()._native1()", "").replace(
+        let definitions = fixture.replace("asyncio.run(parent())", "").replace(
             "async def operation(label):",
             "async def operation(label):\n    cycle = []\n    cycle.append(cycle)",
         );
@@ -908,7 +931,7 @@ fn concurrent_io_child_scope_ownership() {
         let baseline = repl.heap_entry_count();
         for _ in 0..12 {
             let mut progress = repl
-                .feed_start("parent()._native1()", vec![], PrintWriter::Stdout)
+                .feed_start("asyncio.run(parent())", vec![], PrintWriter::Stdout)
                 .unwrap();
             let mut calls = Vec::new();
             let mut first_turn = true;

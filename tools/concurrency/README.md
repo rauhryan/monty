@@ -33,6 +33,15 @@ snapshots, input/artifact hashes and build receipts are saved under the output.
 Generator loop, close and composition cases also capture active host-call frames before acknowledgement.
 A source/artifact change requires a new build, not repinning an old association.
 
+CI also runs both suites against the native transport and the Wasm package built from the same commit.
+Each runtime produces snapshots, then both runtimes resume each snapshot with the same host reply.
+The two results must agree and match uninterrupted execution.
+To repeat this check with existing artifacts, use CPython 3.14 or 3.15 for the context manager oracle.
+
+```sh
+python3 tools/concurrency/run.py cross-replay --native target/debug/examples/concurrency_transport
+```
+
 Build and replay can also be separate:
 
 ```sh
@@ -129,3 +138,43 @@ Never relabel a dirty candidate as frozen, regenerate a historical fixture with 
 
 The [asynccontextmanager contract](asynccontextmanager.md) is a focused suite in this runner for the generator-backed async adapter.
 It reuses this build/replay infrastructure without changing the existing public-async expectations.
+
+## Upstream AnyIO probe
+
+`probe_anyio.py` compares installed AnyIO 4.14.2 with Monty using the public Node sessions.
+It requires Python 3.11+ with that release installed, Node 22.18+, the built `crates/monty-js` bindings and workers from the checkout under test.
+Set `MONTY_BIN` to the native `monty` worker.
+The Wasm session uses the generated component in `crates/monty-js/dist/worker/component`.
+A stale build there tests a different interpreter.
+
+```sh
+python3 tools/concurrency/probe_anyio.py --case isolated
+python3 tools/concurrency/probe_anyio.py --case package
+```
+
+Use `--backend native` or `--backend wasm` to select one worker.
+Omitting `--case` runs both checks.
+A mismatch exits 1.
+
+- `isolated` runs the installed `aclose_forcefully`, `AsyncIOBackend.checkpoint` and `AsyncIOBackend.cancel_shielded_checkpoint` on CPython.
+    It extracts those definitions verbatim for Monty, supplying the built-in `CancelScope` and `asyncio.sleep`.
+    Run `--case checkpoint` for scheduling order or `--case close` for cancellation during resource cleanup.
+    In `--case managed`, a body raises `ValueError` and an `@asynccontextmanager` calls `aclose_forcefully` on exit.
+    Cleanup completes a shielded checkpoint before cancellation interrupts the next checkpoint.
+    The caller checks that it caught the original exception object and can still await another checkpoint.
+- `package` probes the full distribution and currently exits 1.
+    The host serves only the pinned Python files from memory, under both `/anyio` and `/upstream`.
+    The first import checks whether `anyio` reached the files.
+    The second bypasses the built-in name collision while preserving relative imports.
+    Absolute imports still use their original names, so this alias can diagnose the first blocker only.
+    The report also shows standalone core and backend failures and selected missing asyncio attributes.
+
+To use the existing concurrency transport without the JS bindings, export the isolated cases and their CPython results to a new directory.
+
+```sh
+python3 tools/concurrency/probe_anyio.py --write-cases playground/anyio-probe
+```
+
+Pass `run`, one of `close.py`, `checkpoint.py` or `managed.py`, and `batches.json` from that directory to the native
+transport or `node tools/concurrency/wasm.mjs`.
+Compare the first record's `complete` value with the corresponding entry in `expected.json`.

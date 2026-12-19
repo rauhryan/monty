@@ -217,6 +217,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "_stat",
     "annotationlib",
     "anyio",
+    "ast",
     "asyncio",
     "base64",
     "binascii",

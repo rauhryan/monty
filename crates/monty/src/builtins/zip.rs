@@ -19,7 +19,7 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
     defer_drop_mut!(iterables, vm);
     defer_drop!(strict, vm);
-    let strict = strict.py_bool(vm)?;
+    let strict = strict.py_bool_sync(vm)?;
     let sources = Value::Ref(vm.heap.allocate(HeapData::List(List::new(mem::take(iterables)))));
     vm.call_frozen_exact(
         FrozenFunction::Zip,
@@ -85,7 +85,7 @@ def __monty_zip(sources, strict, iter_, next_, tuple_, stop_, error_, str_):
 /// Argument shape for `zip(*iterables, strict=False)`.
 ///
 /// `strict` is held as a `Value` because CPython evaluates it via truthiness
-/// (`py_bool`), not strict-type equality, so accepting any value is correct.
+/// (`py_bool_sync`), not strict-type equality, so accepting any value is correct.
 #[derive(FromArgs)]
 #[from_args(name = "zip")]
 struct ZipArgs {

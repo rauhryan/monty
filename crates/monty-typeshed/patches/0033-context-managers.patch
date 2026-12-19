@@ -1,0 +1,103 @@
+Describe the supplied AnyIO and contextlib subsets, including positional task arguments and generator-based managers.
+
+--- a/VERSIONS
++++ b/VERSIONS
+@@ -12,6 +12,7 @@
+ _typeshed: 3.0-  # not present at runtime, only for type checking
+ abc: 3.0-  # not importable at runtime, only for type checking
+ annotationlib: 3.14-  # narrowed to Monty's surface
++anyio: 3.0-
+ ast: 3.0-
+ asyncio: 3.4-
+ base64: 3.0-
+@@ -20,6 +21,7 @@
+ builtins: 3.0-
+ collections: 3.0-
+ colorsys: 3.0-
++contextlib: 3.0-
+ copy: 3.0-
+ csv: 3.0-
+ dataclasses: 3.7-
+--- /dev/null
++++ b/anyio.pyi
+@@ -0,0 +1,43 @@
++from asyncio import CancelledError
++from collections.abc import Callable, Coroutine
++from typing import Any, ParamSpec, Protocol, Self, final
++
++_P = ParamSpec('_P')
++
++@final
++class CancelScope:
++    def __init__(self, *, shield: bool = False) -> None: ...
++    def __enter__(self) -> Self: ...
++    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object, /) -> bool: ...
++    def cancel(self) -> None: ...
++    @property
++    def cancel_called(self) -> bool: ...
++    @property
++    def cancelled_caught(self) -> bool: ...
++    @property
++    def shield(self) -> bool: ...
++
++# Calls through a union must satisfy both signatures. ParamSpec checks the
++# child signature but also accepts its keyword arguments, which start_soon
++# cannot forward. The second protocol restricts forwarding to positional args.
++class _StartSoon(Protocol):
++    def __call__(
++        self, func: Callable[_P, Coroutine[Any, Any, object]], *args: _P.args, **kwargs: _P.kwargs
++    ) -> None: ...
++
++class _PositionalOnly(Protocol):
++    def __call__(self, func: object, *args: object) -> None: ...
++
++@final
++class _TaskGroup:
++    async def __aenter__(self) -> Self: ...
++    async def __aexit__(
++        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object, /
++    ) -> bool: ...
++    @property
++    def cancel_scope(self) -> CancelScope: ...
++    @property
++    def start_soon(self) -> _StartSoon | _PositionalOnly: ...
++
++def create_task_group() -> _TaskGroup: ...
++def get_cancelled_exc_class() -> type[CancelledError]: ...
+--- /dev/null
++++ b/contextlib.pyi
+@@ -0,0 +1,34 @@
++from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
++from typing import Any, Generic, ParamSpec, Protocol, TypeVar
++
++__all__ = ['asynccontextmanager', 'closing', 'contextmanager']
++
++_P = ParamSpec('_P')
++_T = TypeVar('_T')
++_F = TypeVar('_F', bound=Callable[..., Any])
++_AF = TypeVar('_AF', bound=Callable[..., Awaitable[Any]])
++
++class _GeneratorContextManager(Generic[_T]):
++    def __enter__(self) -> _T: ...
++    def __exit__(self, typ: type[BaseException] | None, value: BaseException | None, traceback: object) -> bool: ...
++    def __call__(self, decorated: _F) -> _F: ...
++
++class _AsyncGeneratorContextManager(Generic[_T]):
++    async def __aenter__(self) -> _T: ...
++    async def __aexit__(
++        self, typ: type[BaseException] | None, value: BaseException | None, traceback: object
++    ) -> bool: ...
++    def __call__(self, decorated: _AF) -> _AF: ...
++
++class _SupportsClose(Protocol):
++    def close(self) -> object: ...
++
++_C = TypeVar('_C', bound=_SupportsClose)
++
++class _Closing(Generic[_C]):
++    def __enter__(self) -> _C: ...
++    def __exit__(self, *exc_info: object) -> None: ...
++
++def contextmanager(func: Callable[_P, Iterator[_T]]) -> Callable[_P, _GeneratorContextManager[_T]]: ...
++def asynccontextmanager(func: Callable[_P, AsyncIterator[_T]]) -> Callable[_P, _AsyncGeneratorContextManager[_T]]: ...
++def closing(thing: _C) -> _Closing[_C]: ...

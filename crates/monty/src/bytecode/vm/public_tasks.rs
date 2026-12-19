@@ -247,19 +247,6 @@ impl VM<'_> {
         }
     }
 
-    pub(super) fn prepare_public_join(&self, id: HeapId, awaiter: &Awaiter) -> RunResult<()> {
-        let HeapData::ExternalFuture(future) = self.heap.get(id) else {
-            unreachable!()
-        };
-        let public = future.public_task.as_ref().expect("public task");
-        if matches!(awaiter, Awaiter::Task(task) if public.task == Some(*task)) {
-            return Err(
-                SimpleException::new_msg(ExcType::RuntimeError, "Task cannot await on itself: pending Task").into(),
-            );
-        }
-        Ok(())
-    }
-
     pub(super) fn is_public_task(&self, task: TaskId) -> bool {
         self.scheduler
             .task(task)

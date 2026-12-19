@@ -2,43 +2,40 @@
 # ruff: noqa: F821
 
 
-async def producer(state, task, mode):
-    async with Scope(state, task, None) as scope:
-        await scope.put('work', mode)
-        return None
+def producer(scope, mode):
+    yield from scope.put('work', mode)
 
 
-async def worker(state, task, mode):
-    async with Scope(state, task, None) as scope:
-        if mode == 'cancel':
-            scope.defer('close', 'worker')
-            scope.defer('audit', 'worker')
-        value = await scope.get('work')
-        if mode == 'cancel':
-            await scope.operation(['hold', value])
-        return value
+def worker(scope, mode):
+    if mode == 'cancel':
+        scope.defer('close', 'worker')
+        scope.defer('audit', 'worker')
+    value = yield from scope.get('work')
+    if mode == 'cancel':
+        yield from scope.operation(['hold', value])
+    return value
 
 
-async def parent_body(state, task, mode):
+def parent_body(scope, mode):
+    state = scope.state
     state['queues'] = {'work': {'items': [], 'get': [], 'put': []}}
     state['cycles'] = 0
-    async with Scope(state, task, None) as scope:
-        scope.defer('close', 'parent')
-        total = 0
-        for i in range(1500):
-            if i > 0:
-                await scope.cancel(a, 'completed-producer')
-                await scope.cancel(b, 'completed-worker')
-            a = await scope.spawn(producer, 'producer', i)
-            b = await scope.spawn(worker, 'worker', 'cancel' if mode == 'cancel' and i == 1000 else None)
-            await scope.join(a)
-            result = await scope.join(b)
-            assert result['kind'] == 'value'
-            total += result['value']
-            state['cycles'] += 1
-            if state['cycles'] % 50 == 0:
-                await scope.operation(['sample', state['cycles']])
-        return total
+    scope.defer('close', 'parent')
+    total = 0
+    for i in range(1500):
+        if i > 0:
+            yield from scope.cancel(a, 'completed-producer')
+            yield from scope.cancel(b, 'completed-worker')
+        a = yield from scope.spawn(producer, 'producer', i)
+        b = yield from scope.spawn(worker, 'worker', 'cancel' if mode == 'cancel' and i == 1000 else None)
+        yield from scope.join(a)
+        result = yield from scope.join(b)
+        assert result['kind'] == 'value'
+        total += result['value']
+        state['cycles'] += 1
+        if state['cycles'] % 50 == 0:
+            yield from scope.operation(['sample', state['cycles']])
+    return total
 
 
 def pump(state, messages):

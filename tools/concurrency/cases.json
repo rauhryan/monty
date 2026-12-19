@@ -1472,5 +1472,70 @@
     ],
     "cancelled": "stop",
     "source": "upstream_merge/late_reply.py"
+  },
+  "native_cleanup/rollback": {
+    "source": "native_cleanup/rollback.py",
+    "steps": [
+      [
+        [
+          "rollback"
+        ],
+        [
+          "rollback"
+        ]
+      ],
+      [
+        [
+          "release"
+        ],
+        [
+          "release"
+        ]
+      ],
+      [
+        [
+          "recovery"
+        ],
+        [
+          "recovery"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "$cancel": "stop",
+        "rollback": "ok"
+      },
+      {
+        "release": "ok"
+      },
+      {
+        "$cancel": "again",
+        "recovery": "ok"
+      }
+    ],
+    "cancelled": "stop",
+    "terminal": {
+      "status": "cancelled",
+      "reason": "stop",
+      "value": "recovered",
+      "error": null,
+      "interrupted_error": {
+        "type": "RuntimeError",
+        "message": "rollback failed",
+        "message_truncated": false,
+        "representation": "metadata-only",
+        "chain": [
+          {
+            "relation": "context",
+            "type": "ValueError",
+            "message": "payment failed",
+            "message_truncated": false
+          }
+        ],
+        "chain_truncated": false
+      },
+      "value_export_error": null
+    }
   }
 }

@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import baseline
@@ -85,7 +86,7 @@ def preflight(suite='regression'):
         for name, case in json.loads((frozen / 'contract.json').read_text())['cases'].items()
     }
     cases.update(replay.strict_json((ROOT / 'cases.json').read_text()))
-    replay.check(len(cases) == 33, 'unexpected case inventory')
+    replay.check(len(cases) == 34, 'unexpected case inventory')
     if suite == 'asynccontextmanager':
         cases = replay.strict_json((ROOT / 'asynccontextmanager.json').read_text())
         replay.check(
@@ -164,6 +165,28 @@ def build(output):
     return association
 
 
+def cross_replay(native):
+    """Exercise both directions with the native transport and Wasm package built by CI."""
+    wasm = ['node', str(ROOT / 'wasm.mjs')]
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary)
+        for suite in ('regression', 'asynccontextmanager'):
+            cases = preflight(suite)
+            if suite == 'asynccontextmanager':
+                oracle(cases, output)
+            for name, case in cases.items():
+                for backend, producer, consumer in [('native', [str(native)], wasm), ('wasm', wasm, [str(native)])]:
+                    result = replay.run_case(
+                        case,
+                        producer,
+                        FIXTURES / case['source'],
+                        output / (backend + '-' + name.replace('/', '-')),
+                        branch_command=consumer,
+                    )
+                    print(backend, name, result, flush=True)
+                    replay.check(result['status'] == 'PASS', f'{backend} {name}: {result}')
+
+
 def verify(association, output, cases):
     authenticate(association)
     results = {}
@@ -221,13 +244,30 @@ def ownership(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        'action', choices=('sources', 'build', 'verify', 'run', 'baseline', 'verify-baseline', 'oracle', 'ownership')
+        'action',
+        choices=(
+            'sources',
+            'cross-replay',
+            'build',
+            'verify',
+            'run',
+            'baseline',
+            'verify-baseline',
+            'oracle',
+            'ownership',
+        ),
     )
     parser.add_argument('--suite', choices=('regression', 'asynccontextmanager'), default='regression')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--association', type=Path)
     parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--native', type=Path, help='prebuilt concurrency_transport for cross-replay')
     args = parser.parse_args()
+    if args.action == 'cross-replay':
+        if args.native is None:
+            parser.error('--native is required for cross-replay')
+        cross_replay(args.native.resolve())
+        return
     if args.action in ('oracle', 'ownership') and args.suite != 'asynccontextmanager':
         parser.error('oracle and ownership require --suite asynccontextmanager')
     if args.action in ('baseline', 'verify-baseline') and args.suite != 'regression':

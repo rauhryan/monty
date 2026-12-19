@@ -1,27 +1,23 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
 
 TRACE = []
 
 
-def request(label):
-    return (yield exchange(label))
-
-
 async def operation(label):
     try:
-        await request(label)
+        await exchange(label)
         if label == 'A':
             raise ValueError('first-error')
     finally:
-        await request('cleanup-' + label)
+        await exchange('cleanup-' + label)
         TRACE.append('cleaned-' + label)
         if label == 'B':
             raise ValueError('cleanup-B-failure')
 
 
 async def group():
-    await asyncio.gather(child(operation('A')), child(operation('B')))
+    await asyncio.gather(operation('A'), operation('B'))
 
 
 async def parent():
@@ -32,10 +28,10 @@ async def parent():
             await handle
         except ValueError as error:
             TRACE.append(str(error))
-        await request('continue')
+        await exchange('continue')
     TRACE.append('parent-cleanup')
-    await request('parent-cleanup')
+    await exchange('parent-cleanup')
     return json.dumps({'trace': TRACE, 'errors': [str(e) for e in scope.errors]})
 
 
-parent()._native1()
+asyncio.run(parent())

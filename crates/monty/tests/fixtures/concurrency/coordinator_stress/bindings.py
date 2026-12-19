@@ -1,12 +1,5 @@
-from __monty_host__ import host_coroutines
-
-"""Cooperative async scope library; assembled as source, never an installed import."""
-# ruff: noqa: F401, F821
-
-
-def request(message):
-    """Yield exactly one control/effect request to the supplied coordinator."""
-    return (yield message)
+"""Cooperative generator scopes driven one request at a time."""
+# ruff: noqa: F821
 
 
 class ChildHandle:
@@ -28,52 +21,58 @@ class Scope:
         self.suppress = suppress
         self.scope = None
 
-    async def __aenter__(self):
+    def run(self, body, mode):
+        """Hold the result or exception until drain and all cleanup requests finish."""
         self.scope = open_scope(self.state, self.task, self.deadline)
-        return self
+        try:
+            result = yield from body(self, mode)
+        except Exception as error:
+            yield from self.close(str(error))
+            if not self.suppress:
+                raise
+        else:
+            yield from self.close(None)
+            return result
 
     def defer(self, operation, handle):
         """Store data only: registration cannot start an external effect."""
         assert self.scope['phase'] == 'body'
         self.scope['deferred'].append([operation, handle])
 
-    async def operation(self, payload):
-        return await request({'kind': 'operation', 'scope': self.scope['id'], 'payload': payload})
+    def operation(self, payload):
+        return (yield {'kind': 'operation', 'scope': self.scope['id'], 'payload': payload})
 
-    async def spawn(self, factory, label, mode=None):
-        return await request(
-            {'kind': 'spawn', 'scope': self.scope['id'], 'label': label, 'mode': mode, 'factory': factory}
-        )
+    def spawn(self, factory, label, mode=None):
+        return (yield {'kind': 'spawn', 'scope': self.scope['id'], 'label': label, 'mode': mode, 'factory': factory})
 
-    async def join(self, child):
-        return await request({'kind': 'join', 'scope': self.scope['id'], 'child': child})
+    def join(self, child):
+        return (yield {'kind': 'join', 'scope': self.scope['id'], 'child': child})
 
-    async def cancel(self, child, reason='guest'):
-        return await request({'kind': 'task-cancel', 'scope': self.scope['id'], 'child': child, 'reason': reason})
+    def cancel(self, child, reason='guest'):
+        return (yield {'kind': 'task-cancel', 'scope': self.scope['id'], 'child': child, 'reason': reason})
 
-    async def checkpoint(self):
-        return await request({'kind': 'checkpoint', 'scope': self.scope['id']})
+    def checkpoint(self):
+        return (yield {'kind': 'checkpoint', 'scope': self.scope['id']})
 
-    async def put(self, queue, value):
-        return await request({'kind': 'put', 'scope': self.scope['id'], 'queue': queue, 'value': value})
+    def put(self, queue, value):
+        return (yield {'kind': 'put', 'scope': self.scope['id'], 'queue': queue, 'value': value})
 
-    async def get(self, queue):
-        return await request({'kind': 'get', 'scope': self.scope['id'], 'queue': queue})
+    def get(self, queue):
+        return (yield {'kind': 'get', 'scope': self.scope['id'], 'queue': queue})
 
-    async def __aexit__(self, typ, value, traceback):
+    def close(self, cause):
         scope = self.scope
-        scope['cause'] = None if typ is None else str(value)
+        scope['cause'] = cause
         scope['phase'] = 'closing'
         self.task['phase'] = 'closing'
-        await request({'kind': 'drain', 'scope': scope['id']})
+        yield {'kind': 'drain', 'scope': scope['id']}
         scope['phase'] = 'resource-cleanup'
         self.task['phase'] = 'resource-cleanup'
         scope['cursor'] = len(scope['deferred'])
         while scope['cursor'] > 0:
             scope['cursor'] -= 1
             try:
-                await self.operation(scope['deferred'][scope['cursor']])
+                yield from self.operation(scope['deferred'][scope['cursor']])
             except Exception as error:
                 scope['failures'].append(str(error))
         close_scope(self.state, self.task, scope)
-        return self.suppress

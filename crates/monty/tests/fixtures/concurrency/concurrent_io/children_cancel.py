@@ -1,14 +1,10 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
-
-
-def request(label):
-    return (yield exchange(label))
 
 
 async def operation(label):
     try:
-        return await request(label)
+        return await exchange(label)
     except asyncio.CancelledError:
         return 'caught-but-cancelled'
 
@@ -18,7 +14,7 @@ async def parent():
     async with scope:
         first = scope.spawn(operation('A'))
         sibling = scope.spawn(operation('B'))
-        await request('cancel')
+        await exchange('cancel')
         scope.cancel(first)
         try:
             await first
@@ -36,4 +32,4 @@ async def parent():
     )
 
 
-parent()._native1()
+asyncio.run(parent())

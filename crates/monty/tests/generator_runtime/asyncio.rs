@@ -43,14 +43,13 @@ fn start_with_client(source: &str) -> ReplProgress {
 fn imported_coroutines_gather_in_argument_order() {
     let mut progress = start_with_client(
         r"
-from __monty_host__ import host_coroutines
 import asyncio
 from client import fetch
 
 async def main():
     return await asyncio.gather(*(fetch(i) for i in range(5)))
 
-main()._native1()
+asyncio.run(main())
 ",
     );
     let mut ids = Vec::new();
@@ -91,14 +90,13 @@ main()._native1()
 fn imported_coroutines_retain_arguments_across_restore() {
     let mut progress = start_with_client(
         r"
-from __monty_host__ import host_coroutines
 import asyncio
 import client
 
 async def main():
     return await asyncio.gather(*(client.fetch({'message': 'owned'}) for _ in range(10)))
 
-main()._native1()
+asyncio.run(main())
 ",
     );
     let mut ids = Vec::new();
@@ -1369,6 +1367,39 @@ fn public_api_extensions_snapshot_ownership() {
     ] {
         check_public_fixture_snapshots(source);
     }
+}
+
+/// Gather must accept generators before wrapping them in native coroutines.
+/// A rejected later argument must leave the original generator unstarted.
+#[test]
+fn gather_restores_delegated_generators() {
+    check_public_fixture_snapshots(
+        r"
+import asyncio
+import json
+
+def request(label):
+    return (yield exchange(label))
+
+def child(label):
+    result = yield from request(label)
+    return label + result
+
+async def main():
+    first = child('a')
+    try:
+        asyncio.gather(first, 42)
+    except TypeError:
+        pass
+    else:
+        assert False
+    results = await asyncio.gather(first, child('b'))
+    assert results == ['aok', 'bok']
+    return json.dumps('ok')
+
+asyncio.run(main())
+",
+    );
 }
 
 /// A collected external failure must not become a second error at group exit,

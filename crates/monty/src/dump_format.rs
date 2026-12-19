@@ -63,7 +63,7 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 63;
+pub const DUMP_VERSION: u16 = 64;
 
 /// Oldest supported fork dump, covered by the frozen v40 fixtures.
 pub const MIN_SUPPORTED_DUMP_VERSION: u16 = 40;
@@ -352,7 +352,7 @@ mod tests {
         let operand_shapes = opcode_operand_shapes_fingerprint();
         assert_eq!(
             operand_shapes,
-            0x7009_156a_e3a4_5ee8,
+            0xc305_a341_f1c5_2089,
             "opcode operand shapes changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(operand_shapes)
         );

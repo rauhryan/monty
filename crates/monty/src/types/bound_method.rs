@@ -106,7 +106,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
                 Identity::new(&bound.instance).encoded(),
             ))
         } else {
-            identity_hash(self.id())
+            identity_hash(self.id(), vm.heap.hash_width)
         }))
     }
 

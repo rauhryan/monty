@@ -20,7 +20,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    hash::{HashValue, hash_python_bytes, hash_python_str, identity_hash},
+    hash::{HashValue, HashWidth, hash_python_bytes, hash_python_str, identity_hash},
     heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::StaticStrings,
     modules::{
@@ -247,8 +247,8 @@ pub(crate) fn seed_key_from_value(value: &Value, version: i64, vm: &VM<'_>) -> R
         PyValue::Bool(value) => vec![u32::from(value)],
         PyValue::Int(value) => value.with_value(vm, |value| key_from_u64(value.unsigned_abs()), key_from_bigint),
         PyValue::Float(value) => key_from_u64(cpython_float_hash(value)),
-        PyValue::Str(value) => key_from_text(&SeedText::Str(value.as_str(vm)), version),
-        PyValue::Bytes(value) => key_from_text(&SeedText::Bytes(value.as_slice(vm)), version),
+        PyValue::Str(value) => key_from_text(&SeedText::Str(value.as_str(vm)), version, vm.heap.hash_width),
+        PyValue::Bytes(value) => key_from_text(&SeedText::Bytes(value.as_slice(vm)), version, vm.heap.hash_width),
         _ => return Err(ExcType::random_seed_type()),
     };
     Ok(key)
@@ -259,8 +259,8 @@ fn seed_key_from_seed(seed: &RandomSeed) -> Vec<u32> {
     match seed {
         RandomSeed::Int(n) => key_from_bigint(n),
         RandomSeed::Float(f) => key_from_u64(cpython_float_hash(*f)),
-        RandomSeed::Str(s) => key_from_text(&SeedText::Str(s), SEED_VERSION_DEFAULT),
-        RandomSeed::Bytes(b) => key_from_text(&SeedText::Bytes(b), SEED_VERSION_DEFAULT),
+        RandomSeed::Str(s) => key_from_text(&SeedText::Str(s), SEED_VERSION_DEFAULT, HashWidth::Portable),
+        RandomSeed::Bytes(b) => key_from_text(&SeedText::Bytes(b), SEED_VERSION_DEFAULT, HashWidth::Portable),
     }
 }
 
@@ -290,10 +290,10 @@ impl SeedText<'_> {
 
     /// Monty's own `hash()` of the seed, for a `version` CPython would hash
     /// (randomized per process there, deterministic here).
-    fn hash(&self) -> u64 {
+    fn hash(&self, width: HashWidth) -> u64 {
         match self {
             Self::Str(s) => hash_python_str(s),
-            Self::Bytes(b) => hash_python_bytes(b),
+            Self::Bytes(b) => hash_python_bytes(b, width),
         }
         .raw()
     }
@@ -302,7 +302,7 @@ impl SeedText<'_> {
 /// Seeds a `str`/`bytes` the way `random.py` does for `version`: 1 folds the
 /// code units with the `1000003` multiplier, 2 appends a SHA-512 digest and
 /// reads the whole thing as a big-endian int; anything else hashes the object.
-fn key_from_text(text: &SeedText<'_>, version: i64) -> Vec<u32> {
+fn key_from_text(text: &SeedText<'_>, version: i64, width: HashWidth) -> Vec<u32> {
     match version {
         1 => {
             let units = text.units();
@@ -318,7 +318,7 @@ fn key_from_text(text: &SeedText<'_>, version: i64) -> Vec<u32> {
             data.extend_from_slice(&digest);
             key_from_biguint(&BigUint::from_bytes_be(&data))
         }
-        _ => key_from_u64(text.hash()),
+        _ => key_from_u64(text.hash(width)),
     }
 }
 
@@ -639,8 +639,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Random> {
     }
 
     /// Generators hash by identity, as any class without `__eq__` does.
-    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Ok(Some(identity_hash(self.id())))
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, _vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

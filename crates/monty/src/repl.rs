@@ -1088,7 +1088,7 @@ impl ReplResolveFutures {
         Ok(())
     }
 
-    /// Experimental owned-task host cancellation. First cause wins (including empty).
+    /// Resume a suspended run, optionally cancelling its task tree. The first reason wins, including an empty string.
     /// Cleanup keeps its reply; cancellation is processed before this batch's replies.
     /// Terminal cancellation is returned as a native-owned outcome dictionary.
     pub fn resume_native(

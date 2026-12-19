@@ -1,21 +1,17 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
 
 TRACE = []
 
 
-def request(label):
-    return (yield exchange(label))
-
-
 async def operation(label):
     try:
-        await request(label)
+        await exchange(label)
     except asyncio.CancelledError as error:
         TRACE.append(['caught', label, str(error)])
         return label
     finally:
-        await request('cleanup-' + label)
+        await exchange('cleanup-' + label)
         TRACE.append(['cleaned', label])
 
 
@@ -36,4 +32,4 @@ async def parent():
     return json.dumps({'trace': TRACE, 'errors': [str(e) for e in scope.errors]})
 
 
-parent()._native1()
+asyncio.run(parent())

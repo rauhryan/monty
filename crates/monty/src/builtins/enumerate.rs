@@ -18,7 +18,7 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResu
     defer_drop!(iterable, vm);
     defer_drop!(start, vm);
     let index = match start {
-        Some(value) => value.py_index(vm)?,
+        Some(value) => value.py_index_sync(vm)?,
         None => Value::Int(0),
     };
     vm.call_frozen_exact(
