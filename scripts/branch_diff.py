@@ -107,6 +107,7 @@ RULES: list[tuple[str, Category]] = [
     ('limitations', DOCS),
     ('mkdocs.yml', DOCS),
     ('examples/**', DOCS),
+    ('crates/monty-js/examples/**', DOCS),
     ('tools/concurrency/**', TEST),
     # shipped code: every other crate's `src/`, `build.rs`, bindings, schemas and the type stubs compiled in
     ('crates/*/src/**', PRODUCTION),

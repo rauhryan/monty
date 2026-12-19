@@ -415,6 +415,27 @@ See [snapshot security](../security.md#deserializing-snapshots) before accepting
 
 See [snapshots](../snapshots.md) for manual handlers, restoration and OpenTelemetry context propagation.
 
+### Cancel a suspended Wasm run
+
+When an external call will finish later, use `FunctionSnapshot.resumeFuture()` and keep its `callId`.
+Once all tasks are waiting, `FutureSnapshot.cancel(reason)` requests cancellation of the run.
+Use `cancel(reason, results)` to send replies in the same turn, with the same array of outcomes as `resume(results)`.
+A reason must be a string.
+The first reason wins, including an empty string.
+
+Cancellation takes precedence over replies to ordinary waits.
+A call in [protected cleanup](../limitations/asyncio.md#host-cancellation-and-protected-cleanup) still receives its reply.
+Keep driving the returned snapshots until the run ends.
+Cancelling the run does not stop a JavaScript promise or undo an external effect.
+
+On cancellation, `MontyComplete.output` is a `Map` with `status` set to `'cancelled'` and a `reason`.
+The `value` and `error` entries describe how Python finished.
+Inspect `interrupted_error` for an exception displaced by cancellation and `value_export_error` if the returned value could not be exported.
+An ordinary guest can also return a map, so keep the host's cancellation decision alongside the snapshot.
+
+The JavaScript native and remote transports throw `MontyConfigurationError` on `cancel()` without consuming the snapshot.
+You can still call `resume(results)` on it.
+
 ## Remote workers
 
 `MontyRemote` is a pool of remote workers, such as [Agent Sandboxes](../server.md): the pool holds one HTTP/2 connection to the URL, each checkout opens a gRPC stream on it, and no

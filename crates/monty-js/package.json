@@ -68,6 +68,7 @@
     "lint:tests": "tsc -p __test__/tsconfig.json",
     "test": "vitest run",
     "test:wasm": "vitest --config vitest.wasm.config.ts run",
+    "test:order": "node examples/order/check.ts",
     "test:browser": "vitest --config vitest.browser.config.ts run",
     "assemble-packages": "node scripts/assemble-packages.mjs",
     "create-platform-packages": "node scripts/create-platform-packages.mjs"

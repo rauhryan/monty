@@ -167,6 +167,92 @@ test('the sandbox future mechanism is caller-driven', async () => {
   }
 })
 
+test('host cancellation checks transport support before consuming a future snapshot', async () => {
+  await using session = await pool().checkout()
+  const call = (await session.feedStart('await work()')) as FunctionSnapshot
+  const wait = (await call.resumeFuture()) as FutureSnapshot
+  t.throws(() => wait.cancel(undefined as unknown as string), { instanceOf: TypeError })
+  if (!isWasm) {
+    t.throws(() => wait.cancel('stop'), { message: 'host cancellation requires the Wasm backend' })
+  }
+  const done = (await wait.resume([{ callId: call.callId, value: 42 }])) as MontyComplete
+  t.is(done.output, 42)
+  t.throws(() => wait.cancel('late'), { message: 'snapshot has already been resumed' })
+})
+
+test.skipIf(!isWasm)('host cancellation beats an ordinary reply and preserves an empty reason', async () => {
+  await using session = await pool().checkout()
+  const call = (await session.feedStart(`import asyncio
+async def run():
+    try:
+        return await work()
+    except asyncio.CancelledError:
+        return 'caught'
+asyncio.run(run())`)) as FunctionSnapshot
+  const wait = (await call.resumeFuture()) as FutureSnapshot
+  const done = (await wait.cancel('', [{ callId: call.callId, value: 'too late' }])) as MontyComplete
+  t.throws(() => wait.resume([]), { message: 'snapshot has already been resumed' })
+  const output = done.output as Map<string, unknown>
+  t.is(output.get('status'), 'cancelled')
+  t.is(output.get('reason'), '')
+  t.is(output.get('value'), 'caught')
+})
+
+test.skipIf(!isWasm)('protected cleanup keeps its reply and first cancellation reason across restore', async () => {
+  const session = await pool().checkout()
+  let bytes: Uint8Array
+  let callId: number
+  try {
+    const call = (await session.feedStart(`import asyncio
+async def run():
+    try:
+        try:
+            raise ValueError('failed')
+        finally:
+            reply = await release()
+    except asyncio.CancelledError:
+        return reply
+asyncio.run(run())`)) as FunctionSnapshot
+    callId = call.callId
+    const wait = (await call.resumeFuture()) as FutureSnapshot
+    const cleanup = (await wait.cancel('first')) as FutureSnapshot
+    t.deepEqual(cleanup.pendingCallIds, [callId])
+    bytes = await cleanup.dump()
+  } finally {
+    await session.close()
+  }
+  await using fresh = await pool().checkout()
+  const restored = (await fresh.loadSnapshot(bytes)) as FutureSnapshot
+  t.deepEqual(restored.pendingCallIds, [callId])
+  const done = (await restored.cancel('second', [{ callId, value: 'released' }])) as MontyComplete
+  const output = done.output as Map<string, unknown>
+  t.is(output.get('status'), 'cancelled')
+  t.is(output.get('reason'), 'first')
+  t.is(output.get('value'), 'released')
+  t.is((output.get('interrupted_error') as Map<string, unknown>).get('message'), 'failed')
+})
+
+test.skipIf(!isWasm)('revoked promises do not consume a manual cleanup wait', async () => {
+  await using session = await pool().checkout()
+  let snap = await session.feedStart(
+    `import asyncio
+async def run():
+    try:
+        await asyncio.gather(work(), work())
+    finally:
+        await release()
+asyncio.run(run())`,
+    { externalLookup: { work: async () => 1 } },
+  )
+  while (snap instanceof FunctionSnapshot) snap = await snap.resumeAuto()
+  const call = (await (snap as FutureSnapshot).cancel('stop')) as FunctionSnapshot
+  t.is(call.functionName, 'release')
+  const cleanup = (await call.resumeFuture()) as FutureSnapshot
+  await t.throwsAsync(() => cleanup.resumeAuto(), { message: 'no pending host promises to resume; use resume([...])' })
+  const done = (await cleanup.resume([{ callId: call.callId, value: null }])) as MontyComplete
+  t.is((done.output as Map<string, unknown>).get('reason'), 'stop')
+})
+
 test('every snapshot kind carries the position of the suspending expression', async () => {
   const session = await pool().checkout()
   try {

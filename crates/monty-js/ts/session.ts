@@ -1232,7 +1232,7 @@ class SnapshotDriver {
   }
 
   constructor(
-    private readonly native: NativeSession,
+    private readonly native: NativeSession & { readonly supportsHostCancellation?: boolean },
     /** The owning session's instance registry, shared so snapshot resumes see
      *  wrappers sent by earlier feeds. Read by the snapshot classes. */
     readonly instances: InstanceStore,
@@ -1275,6 +1275,14 @@ class SnapshotDriver {
           return new NameLookupSnapshot(this, turn)
         case 'resolveFutures':
           this.throwIfPrintFailedOnSuspend()
+          // Cancellation can revoke ordinary calls while leaving cleanup promises live.
+          // Only the worker knows which calls still belong to this suspension.
+          if (this.answerer.futures.size > 0) {
+            const pending = new Set(turn.pendingCallIds)
+            for (const id of this.answerer.futures.keys()) {
+              if (!pending.has(id)) this.answerer.futures.delete(id)
+            }
+          }
           return new FutureSnapshot(this, turn)
         default:
           throw this.poison(new ProtocolError(`unexpected turn kind: ${(turn as { kind: string }).kind}`))
@@ -1356,8 +1364,14 @@ class SnapshotDriver {
     )
   }
 
-  async resolveFutures(results: NativeFutureResult[]): Promise<Snapshot> {
-    const next = (await this.native.resolveFutures(results, this.onPrint)) as NativeTurn
+  get supportsHostCancellation(): boolean {
+    return this.native.supportsHostCancellation === true
+  }
+
+  async resolveFutures(results: NativeFutureResult[], reason?: string): Promise<Snapshot> {
+    const next = (await (reason === undefined
+      ? this.native.resolveFutures(results, this.onPrint)
+      : this.native.resolveFutures(results, this.onPrint, reason))) as NativeTurn
     for (const result of results) {
       this.answerer.futures.delete(result.callId)
     }
@@ -1569,6 +1583,24 @@ export class FutureSnapshot extends SingleUse {
 
   /** Delivers settled outcomes for one or more pending futures, by call id. */
   resume(results: FutureResolution[]): Promise<Snapshot> {
+    return this.settle(results)
+  }
+
+  /**
+   * Requests cooperative host cancellation on Wasm, optionally delivering replies in the same turn.
+   * Ordinary waits are cancelled first. Keep answering protected cleanup calls until completion.
+   * The first reason wins, including an empty string. Unsupported transports throw before consuming the snapshot.
+   */
+  cancel(reason: string, results: FutureResolution[] = []): Promise<Snapshot> {
+    this.ensureUnused()
+    if (typeof reason !== 'string') throw new TypeError('cancellation reason must be a string')
+    if (!this.driver.supportsHostCancellation) {
+      throw new MontyConfigurationError('host cancellation requires the Wasm backend')
+    }
+    return this.settle(results, reason)
+  }
+
+  private settle(results: FutureResolution[], reason?: string): Promise<Snapshot> {
     this.claim()
     const native: NativeFutureResult[] = results.map((result) => {
       if ('error' in result) {
@@ -1584,7 +1616,7 @@ export class FutureSnapshot extends SingleUse {
         return { callId: result.callId, ok: false, excType, message }
       }
     })
-    return this.driver.resolveFutures(native)
+    return this.driver.resolveFutures(native, reason)
   }
 
   /**
