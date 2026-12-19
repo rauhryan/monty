@@ -10,7 +10,7 @@ import replay
 
 ROOT = Path(__file__).resolve().parent
 # Only accept formats checked against the baseline scenarios.
-SUPPORTED_FORMATS = (40, 41, 62, 63)
+SUPPORTED_FORMATS = (40, 41, 62, 63, 64)
 
 
 def census(state):

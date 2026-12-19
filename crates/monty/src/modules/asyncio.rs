@@ -16,7 +16,7 @@ use std::mem;
 
 use monty_types::{OsFunctionCall, sleep_duration_saturating};
 use num_traits::ToPrimitive;
-pub(crate) use task::{PyTaskImpl, cancel_reason, create_task, task_call_method, value_to_string};
+pub(crate) use task::{PyTaskImpl, cancel_reason, create_task, value_to_string};
 pub(crate) use wait::wait;
 
 use crate::{

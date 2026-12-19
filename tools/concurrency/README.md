@@ -149,7 +149,10 @@ A mismatch exits 1.
 
 - `isolated` runs the installed `aclose_forcefully`, `AsyncIOBackend.checkpoint` and `AsyncIOBackend.cancel_shielded_checkpoint` on CPython.
     It extracts those definitions verbatim for Monty, supplying the built-in `CancelScope` and `asyncio.sleep`.
-    It compares scheduling order and the observable effects of cancellation during resource cleanup.
+    Run `--case checkpoint` for scheduling order or `--case close` for cancellation during resource cleanup.
+    In `--case managed`, a body raises `ValueError` and an `@asynccontextmanager` calls `aclose_forcefully` on exit.
+    Cleanup completes a shielded checkpoint before cancellation interrupts the next checkpoint.
+    The caller checks that it caught the original exception object and can still await another checkpoint.
 - `package` probes the full distribution and currently exits 1.
     The host serves only the pinned Python files from memory, under both `/anyio` and `/upstream`.
     The first import checks whether `anyio` reached the files.
@@ -163,5 +166,6 @@ To use the existing concurrency transport without the JS bindings, export the is
 python3 tools/concurrency/probe_anyio.py --write-cases playground/anyio-probe
 ```
 
-Pass `run`, either `close.py` or `checkpoint.py`, and `batches.json` from that directory to the native transport or `node tools/concurrency/wasm.mjs`.
+Pass `run`, one of `close.py`, `checkpoint.py` or `managed.py`, and `batches.json` from that directory to the native
+transport or `node tools/concurrency/wasm.mjs`.
 Compare the first record's `complete` value with the corresponding entry in `expected.json`.

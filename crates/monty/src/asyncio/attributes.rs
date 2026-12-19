@@ -1,62 +1,24 @@
 //! Public async objects share a snapshot representation with external futures.
 //! Resolve methods once for both the direct-call opcode and extracted bound methods.
 
-use super::{ExternalFuture, TaskFuture};
+use super::ExternalFuture;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropWithContext, HeapObjectRead},
-    modules::{
-        ModuleFunctions,
-        anyio::AnyioFunctions,
-        asyncio::{AsyncioFunctions, task_call_method},
-    },
+    modules::{ModuleFunctions, anyio::AnyioFunctions, asyncio::AsyncioFunctions},
     types::{Type, bind_method, str::PyStr},
     value::Value,
 };
-
-/// Coroutine tasks and tasks that adopt an existing wait or host call expose
-/// the same methods, but their outcomes live in different heap records.
-fn task_method(name: &str) -> Option<AsyncioFunctions> {
-    Some(match name {
-        "get_name" => AsyncioFunctions::TaskGetName,
-        "set_name" => AsyncioFunctions::TaskSetName,
-        "get_coro" => AsyncioFunctions::TaskGetCoro,
-        "done" => AsyncioFunctions::TaskDone,
-        "cancelled" => AsyncioFunctions::TaskCancelled,
-        "cancel" => AsyncioFunctions::TaskCancel,
-        "result" => AsyncioFunctions::TaskResult,
-        "exception" => AsyncioFunctions::TaskException,
-        _ => return None,
-    })
-}
-
-impl<'h> HeapObjectRead<'h, TaskFuture> {
-    pub(crate) fn get_task_attr(&self, vm: &VM<'h>, attr: &PyStr<'h>) -> Option<CallResult> {
-        let function = ModuleFunctions::Asyncio(task_method(attr.as_str(vm))?);
-        Some(CallResult::Value(bind_method(
-            &Value::ModuleFunction(function),
-            self.id(),
-            vm,
-        )))
-    }
-
-    pub(crate) fn call_task_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let Some(method) = task_method(attr.as_str(vm)) else {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
-        };
-        task_call_method(self, method, args, vm)
-    }
-}
 
 impl ExternalFuture {
     /// A miss reports the Python receiver name. Private queues and host futures
     /// must never acquire the public methods merely by sharing a heap variant.
     fn public_method(&self, name: &str) -> Result<ModuleFunctions, &'static str> {
         if self.public_task.is_some() {
-            return task_method(name).map(ModuleFunctions::Asyncio).ok_or("Task");
+            // Both task layouts use the native Task descriptors.
+            return Err("Task");
         }
         if self.queue.as_ref().is_some_and(|q| q.public_maxsize.is_some()) {
             return Ok(ModuleFunctions::Asyncio(match name {
@@ -120,13 +82,6 @@ impl<'h> HeapObjectRead<'h, ExternalFuture> {
                 return Err(error);
             }
         };
-        // Task methods take an explicit receiver. Avoid building and splitting a
-        // positional vector for a direct keyword call such as task.cancel(msg=...).
-        if let ModuleFunctions::Asyncio(method) = function
-            && self.get(vm.heap).public_task.is_some()
-        {
-            return vm.call_public_task(self.id(), method, args);
-        }
         vm.heap.inc_ref(self.id());
         function.call(vm, args.prepend(Value::Ref(self.id())))
     }

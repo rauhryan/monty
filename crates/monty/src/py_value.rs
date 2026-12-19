@@ -343,7 +343,6 @@ impl<'h> PyValue<'h> {
         forward_py_value!(self, |value| value.py_call_attr(vm, attr, args), {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
             Self::ExternalFuture(value) => value.call_async_attr(vm, attr, args),
-            Self::Task(value) => value.call_task_attr(vm, attr, args),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
@@ -567,7 +566,6 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                     Self::Module(m) => Ok(m.py_getattr(attr, vm)),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
                     Self::ExternalFuture(future) => Ok(future.get_async_attr(vm, attr)),
-                    Self::Task(task) => Ok(task.get_task_attr(vm, attr)),
                     _ => Ok(None),
                 }
             }

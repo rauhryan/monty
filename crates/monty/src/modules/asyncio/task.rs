@@ -109,7 +109,7 @@ enum TaskStart {
 /// Methods that can run bytecode are not here: `Task` has none in the
 /// supported subset. `result` and `exception` clone the cached record, while
 /// pending access raises CPython's `InvalidStateError`.
-pub(crate) fn task_call_method<'h>(
+fn task_call_method<'h>(
     task: &HeapObjectRead<'h, TaskFuture>,
     method: AsyncioFunctions,
     args: ArgValues,

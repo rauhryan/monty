@@ -508,6 +508,17 @@ async def main():
         with anyio.CancelScope(shield=True) as scope:
             checkpoint()
             assert scope.shield
+            for method, owner in [(cancel, task), (detach, observer)]:
+                assert method.__name__ == 'cancel'
+                assert method.__qualname__ == 'Task.cancel'
+                assert method == owner.cancel
+                assert method == asyncio.Task.cancel.__get__(owner)
+                try:
+                    method(1, 2)
+                except TypeError:
+                    pass
+                else:
+                    assert False
             assert detach(msg='stop observing')
             try:
                 await observer

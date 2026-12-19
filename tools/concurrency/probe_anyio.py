@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import subprocess
+from contextlib import asynccontextmanager
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -55,6 +56,42 @@ async def checkpoint():
     return log
 
 
+async def managed():
+    """Check that forced cleanup preserves the exception raised inside an async context manager."""
+    log = []
+
+    class ManagedResource:
+        async def aclose(self):
+            log.append('close')
+            try:
+                await AsyncIOBackend.cancel_shielded_checkpoint()
+                log.append('shielded')
+                await AsyncIOBackend.checkpoint()
+                log.append('missed cancellation')
+            finally:
+                log.append('finally')
+
+    @asynccontextmanager
+    async def opening():
+        resource = ManagedResource()
+        try:
+            yield resource
+        finally:
+            await aclose_forcefully(resource)
+            log.append('released')
+
+    error = ValueError('body')
+    try:
+        async with opening():
+            log.append('body')
+            raise error
+    except ValueError as caught:
+        log.append(caught is error)
+    await AsyncIOBackend.checkpoint()
+    log.append('after')
+    return log
+
+
 def sources():
     dist = distribution('anyio')
     files = {p.as_posix(): p.read_text() for p in dist.files if p.parts[0] == 'anyio' and p.suffix == '.py'}
@@ -78,17 +115,20 @@ from anyio import CancelScope
         method not in files['anyio/_backends/_asyncio.py'] for method in methods
     ):
         raise RuntimeError('imported functions differ from pinned sources')
+    backend_code = 'class AsyncIOBackend:\n' + ''.join(methods)
     return {
         'close': prelude
         + close_code
         + inspect.getsource(Resource)
         + inspect.getsource(close)
         + 'json.dumps(asyncio.run(close()))',
-        'checkpoint': prelude
-        + 'class AsyncIOBackend:\n'
-        + ''.join(methods)
-        + inspect.getsource(checkpoint)
-        + 'json.dumps(asyncio.run(checkpoint()))',
+        'checkpoint': prelude + backend_code + inspect.getsource(checkpoint) + 'json.dumps(asyncio.run(checkpoint()))',
+        'managed': prelude
+        + 'from contextlib import asynccontextmanager\n'
+        + close_code
+        + backend_code
+        + inspect.getsource(managed)
+        + 'json.dumps(asyncio.run(managed()))',
     }
 
 
@@ -98,11 +138,15 @@ def main():
         '--write-cases', type=Path, help='export standalone cases for the concurrency transport and exit'
     )
     parser.add_argument('--backend', choices=['native', 'wasm', 'both'], default='both')
-    parser.add_argument('--case', choices=['isolated', 'checkpoint', 'close', 'package'])
+    parser.add_argument('--case', choices=['isolated', 'checkpoint', 'close', 'managed', 'package'])
     args = parser.parse_args()
     files = sources()
     cases = isolated(files)
-    expected = {'close': asyncio.run(close()), 'checkpoint': asyncio.run(checkpoint())}
+    expected = {
+        'close': asyncio.run(close()),
+        'checkpoint': asyncio.run(checkpoint()),
+        'managed': asyncio.run(managed()),
+    }
     if args.write_cases:
         args.write_cases.mkdir(parents=True, exist_ok=False)
         for name, code in cases.items():
