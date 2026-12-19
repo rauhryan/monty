@@ -378,8 +378,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
 
     /// Cached functions hash by identity, as CPython's do — the wrapper defines
     /// neither `__eq__` nor `__hash__`.
-    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Ok(Some(identity_hash(self.id())))
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, _: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {

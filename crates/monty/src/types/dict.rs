@@ -224,6 +224,11 @@ impl CloneTableEntry for DictEntry {
 }
 
 impl Dict {
+    /// Read persisted hashes without calling guest code during snapshot upgrade.
+    pub(crate) fn stored_hashes(&self) -> impl Iterator<Item = (&Value, u64)> {
+        self.table.live().map(|entry| (entry.probe_key(), entry.hash()))
+    }
+
     /// Creates a new empty dict.
     #[must_use]
     pub fn new() -> Self {

@@ -486,7 +486,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
             Ok(None)
         } else {
-            Ok(Some(identity_hash(self.id())))
+            Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
         }
     }
 

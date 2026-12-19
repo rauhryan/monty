@@ -43,7 +43,10 @@ use strum::{EnumString, FromRepr, IntoStaticStr};
 use crate::{
     frozen::FrozenFunction,
     function::Function,
-    hash::{HashValue, RESERVED_STRING_HASHES, WithHash, hash_python_str},
+    hash::{
+        HashValue, HashWidth, RESERVED_STRING_HASHES, WithHash, hash_python_bytes, hash_python_long_int,
+        hash_python_str,
+    },
     prepare::SnippetNames,
     types::str::AccessCache,
 };
@@ -4116,16 +4119,24 @@ impl Interns {
         }
     }
 
-    /// Returns the cached Python hash of a bytes literal.
+    /// Interners can be shared across sessions, so only portable hashes are cached.
     #[inline]
-    pub fn bytes_hash(&self, id: BytesId) -> HashValue {
-        self.bytes[id.index()].hash()
+    pub fn bytes_hash(&self, id: BytesId, width: HashWidth) -> HashValue {
+        let entry = &self.bytes[id.index()];
+        match width {
+            HashWidth::Portable => entry.hash(),
+            HashWidth::Legacy32 => hash_python_bytes(entry.value(), width),
+        }
     }
 
-    /// Returns the cached Python hash of an integer literal.
+    /// Returns the integer literal's hash for this session's word width.
     #[inline]
-    pub fn long_int_hash(&self, id: LongIntId) -> HashValue {
-        self.long_ints[id.index()].hash()
+    pub fn long_int_hash(&self, id: LongIntId, width: HashWidth) -> HashValue {
+        let entry = &self.long_ints[id.index()];
+        match width {
+            HashWidth::Portable => entry.hash(),
+            HashWidth::Legacy32 => hash_python_long_int(entry.value(), width),
+        }
     }
 
     /// Returns the captured implementation if this session has already compiled it.

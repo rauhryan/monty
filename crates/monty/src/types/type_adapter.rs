@@ -676,8 +676,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
     }
 
     /// Adapters hash by identity, as pydantic's do.
-    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Ok(Some(identity_hash(self.id())))
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
 
     /// `TypeAdapter(list[int])`, as pydantic's `__repr__` shows the type.

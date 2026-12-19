@@ -1254,12 +1254,12 @@ impl Value {
         match self {
             Self::InternString(string_id) => PyStr::Interned(*string_id).py_hash(vm),
             Self::InlineString(text) => PyStr::Inline(*text).py_hash(vm),
-            Self::InternBytes(bytes_id) => Ok(Some(vm.interns.bytes_hash(*bytes_id))),
-            Self::InternLongInt(long_int_id) => Ok(Some(vm.interns.long_int_hash(*long_int_id))),
+            Self::InternBytes(bytes_id) => Ok(Some(vm.interns.bytes_hash(*bytes_id, vm.heap.hash_width))),
+            Self::InternLongInt(long_int_id) => Ok(Some(vm.interns.long_int_hash(*long_int_id, vm.heap.hash_width))),
             // Bool and int hash directly as their value, and are equivalent
             Self::Bool(b) => Ok(Some(HashValue::new((*b).into()))),
             Self::Int(i) => Ok(Some(HashValue::new(i.cast_unsigned()))),
-            Self::Float(f) => Ok(Some(hash_f64(*f))),
+            Self::Float(f) => Ok(Some(hash_f64(*f, vm.heap.hash_width))),
             // For heap-allocated values, dispatch to the per-type `py_hash`
             // impl. Types that benefit from caching (Str/Bytes/Tuple/
             // NamedTuple/FrozenSet/Path) carry an inline `cached_hash`;

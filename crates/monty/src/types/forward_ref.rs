@@ -574,7 +574,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
         match globals {
             None => 0u8.hash(&mut hasher),
             Some(FrameGlobals::Slots) => 1u8.hash(&mut hasher),
-            Some(FrameGlobals::Dict(id)) => identity_hash(id).hash(&mut hasher),
+            Some(FrameGlobals::Dict(id)) => identity_hash(id, vm.heap.hash_width).hash(&mut hasher),
         }
         for part in parts {
             let Some(hash) = part.py_hash(vm)? else {

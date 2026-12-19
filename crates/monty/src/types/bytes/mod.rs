@@ -22,7 +22,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    hash::{HashValue, hash_python_bytes},
+    hash::{HashValue, HashWidth, hash_python_bytes},
     heap::{DropGuard, DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
@@ -90,11 +90,11 @@ impl Bytes {
     }
 
     /// Cache the same content hash used by interned bytes so either can look up the same key.
-    fn hash(&self) -> HashValue {
+    fn hash(&self, width: HashWidth) -> HashValue {
         if let Some(hash) = self.1.get() {
             return hash;
         }
-        let hash = hash_python_bytes(self.as_slice());
+        let hash = hash_python_bytes(self.as_slice(), width);
         self.1.set(Some(hash));
         hash
     }
@@ -355,8 +355,8 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
-            Self::Interned(id) => Ok(Some(vm.interns.bytes_hash(*id))),
-            Self::Heap(value) => Ok(Some(value.get(vm.heap).hash())),
+            Self::Interned(id) => Ok(Some(vm.interns.bytes_hash(*id, vm.heap.hash_width))),
+            Self::Heap(value) => Ok(Some(value.get(vm.heap).hash(vm.heap.hash_width))),
         }
     }
 
