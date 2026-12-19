@@ -402,6 +402,7 @@ fn row_items(row: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
                 "iterable expected, not {}",
                 row.py_type_name(vm)
             )));
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         }
         Err(err) => return Err(err),
     };

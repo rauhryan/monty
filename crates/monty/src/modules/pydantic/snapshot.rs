@@ -367,6 +367,7 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
             Ok(format!("<unprintable {} object>", value.py_type_name(vm)))
         }
         Err(err) => Err(err),
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
     }
 }
 

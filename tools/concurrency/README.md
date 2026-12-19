@@ -106,7 +106,7 @@ This builds under the same guard as `run`.
 The output `baseline.json` is a candidate manifest, not a compatibility promise or a frozen fixture set.
 It records the producer source/artifact association, build receipts, tool versions, Git status, snapshot hashes, state census and continuation oracle.
 Only the six files under `snapshots/` are candidates for retention; the other cuts are review evidence.
-The [frozen baseline](../../crates/monty/tests/fixtures/README.md#frozen-v40-baseline) stays at v40.
+The [frozen baseline](../../crates/monty/tests/fixtures/README.md#frozen-v40-baseline) is retained as a rejection fixture for the current reader.
 Candidate snapshots use the producer's dump format.
 
 The selected states are idle common state, a user handler, generator unwinding, an internal annotation fallback handler, a draining group with queue cancellation and a shield, and sticky host cancellation.

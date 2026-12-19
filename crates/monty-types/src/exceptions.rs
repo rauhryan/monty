@@ -245,7 +245,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
 /// `pydantic_monty/__init__.py`. Both are hand-written, so `monty-proto`'s `exc_type_bridges` test
 /// reads them and pins them here — adding a variant without wiring the bridges fails that test.
 /// Explicit discriminants are permanent exception-class identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x49e1_f97e_8030_178e)]
+#[monty_macros::explicit_discriminants(checksum = 0xa928_8394_88ac_2da8)]
 #[derive(
     Debug,
     Clone,
@@ -343,6 +343,8 @@ pub enum ExcType {
     /// Subclass of OSError for an operation that would block a non-blocking
     /// stream; `io.BlockingIOError` is the same class. Nothing in Monty raises it.
     BlockingIOError = 59,
+    /// A buffer operation would invalidate exported storage.
+    BufferError = 64,
 
     // --- Standalone exception types ---
     AssertionError = 32,

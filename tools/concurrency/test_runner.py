@@ -37,7 +37,7 @@ class RunnerTests(unittest.TestCase):
             root = Path(temporary)
             (root / 'snapshots').mkdir()
             manifest = root / 'baseline.json'
-            for version in (64, 40):
+            for version in (65, 64, 40):
                 items = {}
                 for index in range(6):
                     path = root / 'snapshots' / f'{index}.bin'
@@ -45,7 +45,7 @@ class RunnerTests(unittest.TestCase):
                     items[str(index)] = {'file': str(path.relative_to(root)), 'sha256': run.digest(path)}
                 manifest.write_text(json.dumps({'schema': 1, 'format': version, 'snapshots': items}))
                 baseline.load_manifest(manifest)
-            manifest.write_text(json.dumps({'schema': 1, 'format': 65, 'snapshots': items}))
+            manifest.write_text(json.dumps({'schema': 1, 'format': 66, 'snapshots': items}))
             with self.assertRaisesRegex(ValueError, 'unsupported baseline manifest'):
                 baseline.load_manifest(manifest)
             manifest.write_text(json.dumps({'schema': 1, 'format': 62, 'snapshots': items}))

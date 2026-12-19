@@ -337,12 +337,8 @@ mod tests {
         if characters == 0 {
             return;
         }
-        // Miri interprets every scan. Keep all string sizes (including the wide
-        // cursor transition), but sample the random probes and reverse walk there.
-        let probes = if cfg!(miri) { 16 } else { 4096 };
-        let reverse_steps = if cfg!(miri) { 32 } else { boundaries.len() };
         let mut rng = 42u64;
-        for _ in 0..probes {
+        for _ in 0..4096 {
             rng = rng
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
@@ -356,12 +352,13 @@ mod tests {
                 Ok(n)
             );
         }
-        for (n, &byte) in boundaries.iter().enumerate().rev().take(reverse_steps) {
+        for (n, &byte) in boundaries.iter().enumerate().rev() {
             assert_eq!(cache.byte_offset(text, n, characters, None, &Unlimited), Ok(byte));
         }
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow under miri and exercises no unsafe code")]
     fn random_backward_and_inverse_offsets() {
         for text in [
             String::new(),

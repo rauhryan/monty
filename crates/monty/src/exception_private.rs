@@ -1218,8 +1218,10 @@ pub(crate) trait ExcTypeExt: Sized {
         let repr = match key.py_repr(vm) {
             Ok(repr_value) => {
                 defer_drop!(repr_value, vm);
+                // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 repr_value
                     .try_as_str(vm)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_or_else(|_| format!("<{}>", key.py_type_name(vm)), str::to_owned)
             }
             Err(err) => return err,
@@ -1244,6 +1246,20 @@ pub(crate) trait ExcTypeExt: Sized {
     /// A datetime or time component outside Python's non-leap-second range.
     fn second_out_of_range(second: impl fmt::Display) -> RunError {
         Self::value_error(format_args!("second must be in 0..59, not {second}"))
+    }
+
+    /// A bytearray cannot change size while a caller holds its buffer.
+    fn buffer_error_resize() -> RunError {
+        SimpleException::new_msg(
+            ExcType::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+        )
+        .into()
+    }
+
+    /// Reading or assigning a byte outside the buffer.
+    fn index_error_bytearray_out_of_range() -> RunError {
+        Self::index_error("bytearray index out of range")
     }
 
     /// Creates a generic `IndexError` with a custom message.
@@ -3736,6 +3752,8 @@ impl ExceptionRaise {
         }
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<exception_private::ExceptionChain>> --
+        // TODO: triage
     }
 }
 

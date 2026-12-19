@@ -1054,7 +1054,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                         position,
                     });
                 }
-                Node::Import { names } => {
+                Node::Import { names, lazy } => {
                     let resolved_names = names
                         .into_iter()
                         .map(|import_name| -> Result<_, ParseError> {
@@ -1074,12 +1074,16 @@ impl<'i, 'g> Prepare<'i, 'g> {
                             })
                         })
                         .collect::<Result<_, _>>()?;
-                    new_nodes.push(Node::Import { names: resolved_names });
+                    new_nodes.push(Node::Import {
+                        names: resolved_names,
+                        lazy,
+                    });
                 }
                 Node::ImportFrom {
                     module_name,
                     submodules,
                     names,
+                    lazy,
                     position,
                 } => {
                     let resolved_names = names
@@ -1095,6 +1099,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                         module_name,
                         submodules,
                         names: resolved_names,
+                        lazy,
                         position,
                     });
                 }

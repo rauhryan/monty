@@ -207,6 +207,7 @@ pub(crate) fn validate_start(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Valu
     match start.py_type(vm).native() {
         Some(Type::Str) => Err(ExcType::type_error_sum_start("strings", "''")),
         Some(Type::Bytes) => Err(ExcType::type_error_sum_start("bytes", "b''")),
+        Some(Type::ByteArray) => Err(ExcType::type_error_sum_start("bytearray", "b''")),
         _ => Ok(start.clone_with_heap(vm)),
     }
 }

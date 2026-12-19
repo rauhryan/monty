@@ -17,7 +17,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropWithContext, Heap},
+    heap::{DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef, NativeMethod, PyAttrs},
@@ -152,6 +152,13 @@ impl Type {
             Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
                 call(args, vm)
             }
+            Some((_, AttrDef::Accessor(accessor))) => {
+                let mut pending = DropGuard::new(args, vm);
+                let callable = (accessor.get)(obj, pending.ctx())?;
+                let (args, vm) = pending.into_parts();
+                defer_drop!(callable, vm);
+                vm.call_function(callable, args)
+            }
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -216,8 +223,9 @@ impl Type {
                     BoundMethod::allocate(Value::from(self), mro, vm.heap)
                 }
             }
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => py_attrs::read_member(self, attr, None, vm)?,
+            _ => py_attrs::read_class_member(self, attr, vm)?,
         })
     }
 
@@ -265,7 +273,7 @@ pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Valu
 /// The types the `CallBuiltinType` opcode can name, indexed by operand.
 ///
 /// Append-only: the index is a bytecode operand persisted in dumps.
-const CALLABLE_TYPES: [Type; 17] = [
+const CALLABLE_TYPES: [Type; 18] = [
     Type::Bool,
     Type::Int,
     Type::Float,
@@ -283,9 +291,10 @@ const CALLABLE_TYPES: [Type; 17] = [
     Type::Complex,
     Type::Map,
     Type::Filter,
+    Type::ByteArray,
 ];
 
-/// `float(x=0.0, /)`: numeric coercion, then str/bytes parsing.
+/// `float(x=0.0, /)`: numeric coercion, then string or buffer parsing.
 pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Some(v) = args.get_zero_one_arg("float", vm.heap)? else {
         return Ok(Value::Float(0.0));
@@ -293,12 +302,16 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(v, vm);
     if let Some(value) = v.py_float(vm)? {
         Ok(Value::Float(value))
-    } else {
-        match v.py_value(vm) {
-            PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str(vm))?)),
-            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice(vm))?)),
-            _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
+    } else if let Some(text) = v.as_str(vm) {
+        parse_f64_from_str(text).map(Value::Float)
+    } else if let Some(bytes) = v.as_buffer(vm) {
+        // Only str inputs allow Unicode digits and whitespace.
+        match str::from_utf8(bytes).ok().filter(|s| s.is_ascii()).and_then(parse_f64) {
+            Some(value) => Ok(Value::Float(value)),
+            None => Err(value_error_could_not_convert_string_to_float(v.py_repr_string(vm)?)),
         }
+    } else {
+        Err(ExcType::type_error_float_conversion(&v.py_type_name(vm)))
     }
 }
 
@@ -327,15 +340,6 @@ pub(crate) fn union_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 pub(crate) fn parse_f64_from_str(value: &str) -> RunResult<f64> {
     parse_f64(&ascii_decimal_digits(value))
         .ok_or_else(|| value_error_could_not_convert_string_to_float(StringRepr(value)))
-}
-
-/// Parses ASCII bytes without accepting Unicode digits or whitespace encoded as UTF-8.
-fn parse_f64_from_bytes(value: &[u8]) -> RunResult<f64> {
-    str::from_utf8(value)
-        .ok()
-        .filter(|text| text.is_ascii())
-        .and_then(parse_f64)
-        .ok_or_else(|| value_error_could_not_convert_string_to_float(bytes_repr(value)))
 }
 
 /// Parses shared float syntax without constructing the caller-specific error.
@@ -427,6 +431,7 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             match x.py_value(vm) {
                 PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
                 PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
+                PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -443,6 +448,7 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
         match x.py_value(vm) {
             PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
             PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
+            PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
         }
     }

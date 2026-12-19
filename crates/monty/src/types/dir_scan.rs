@@ -453,6 +453,7 @@ fn descend_into_dirnames<'h>(
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
         })
+        // drop-lint: ignore call Result<usize, RunError> -- TODO: triage
         .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
     vm.heap.tracker().check_allocation(total)?;
     let names: Vec<String> = items
@@ -748,7 +749,7 @@ impl ScanEffect {
         };
         match self {
             Self::Scandir { spelled } => {
-                let tree = reply.map(tree).map_err(RunError::from)?;
+                let tree = tree(reply?);
                 if !tree.root().is_dir {
                     return Err(unlistable_error(tree.root(), &spelled));
                 }

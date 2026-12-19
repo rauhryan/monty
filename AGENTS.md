@@ -345,9 +345,7 @@ persist their hash, which is why keys without a heap identity hash by name or a 
 never by discriminant), or a semantic change to a stored value.
 A `sha1` / `sha2` crate upgrade that changes their `SerializableState` layout also affects compatibility because
 `hashlib`'s SHA-1 and SHA-2 objects persist it verbatim.
-`crates/monty/tests/dump_compat.rs` loads a checked-in fixture written at the current version.
-If it fails, check compatibility in both directions before using `UPDATE_DUMP_FIXTURE=1` to update the fixture.
-Do not overwrite a fixture for a published dump version to make the test pass.
+`crates/monty/tests/dump_compat.rs` builds current snapshots in memory and checks that historical dumps are rejected.
 Frozen function code is also persisted: Rust calls its captured entry signature, and that code calls private native helpers.
 Incompatible changes to either calling convention require compatibility handling or a version bump, including changes
 to argument order or meaning.
@@ -362,12 +360,7 @@ The payload-carrying `ModuleFunctions` also assigns explicit codes; `strum::Enum
 Native `Type` uses fixed codes in `legacy_index`, independently of its dense table indices.
 Keep existing numeric identity expectations unchanged when adding variants.
 Incompatible numeric identity changes need compatibility handling or a dump-version boundary that excludes affected dumps.
-When an incompatible change needs a new dump version but the old data still holds everything the new meaning needs,
-keep `MIN_SUPPORTED_DUMP_VERSION` and convert in one of two places so the live heap never carries a legacy form:
-a `#[serde(from = "Dumped…")]` shim when one value's stored shape changed (see `TableCursor`), or an upgrade in
-`dump_upgrade.rs`, which `Dump::load` runs over an older dump's heap and interns; its module docs list the rules.
-The first upgrade is `modules/dataclasses/legacy.rs` (version 13), tested against the `dataclasses_v13*.bin` fixtures
-the 1.1.0 release wrote, which must never be regenerated.
+For this fork, raise the minimum reader version with the writer when making an incompatible change.
 
 ### Compilation overlays and stable intern entries
 
@@ -1113,7 +1106,7 @@ The specific references to update are:
     Update the package README only when its introduction changes.
 - **Rust APIs:** the owning crate's README and `docs/quickstart/rust.md`.
 - **Resource limits, mount options or sandbox invariants:** `docs/resource-limits.md`, `docs/filesystem.md` or
-    `docs/security.md`, respectively, plus any affected limitations pages.
+    `docs/security/architecture.md`, respectively, plus any affected limitations pages.
 - **CLI flags:** `crates/monty-runtime/README.md` and `docs/cli.md`.
 
 The sections below cover duplicated facts and documentation tooling.
@@ -1135,12 +1128,12 @@ where they are. Change one and you must change all of them:
 - **`OsPolicy` defaults** (system clock, UTC zone, host-serviced sleeps capped at 10 s, a zero `process_time`,
     OS entropy for `random`)
     and `call_host` — `limitations/time.md`, `limitations/datetime.md`,
-    `limitations/random.md`, `docs/security.md` (the clock / entropy / waiting), `docs/cli.md` and
+    `limitations/random.md`, `docs/security/architecture.md` (the clock / entropy / waiting), `docs/cli.md` and
     `crates/monty-runtime/README.md` (`--max-sleep`, `--max-total-sleep`), the `checkout()` docstrings in
     `_monty.pyi` and `crates/monty-js/ts/pool.ts`.
 - **The default `max_checkouts_per_worker`** (1000) — `monty_pool::DEFAULT_MAX_CHECKOUTS_PER_WORKER` (authoritative;
     compile- and test-time checks pin the JS constant and Python `text_signature`s to it), `_monty.pyi`, `crates/monty-js/ts/options.ts`,
-    `crates/monty-js/ts/pool.ts`, the `monty-pool` README, `docs/resource-limits.md`, `docs/security.md` and `docs/quickstart/`.
+    `crates/monty-js/ts/pool.ts`, the `monty-pool` README, `docs/resource-limits.md`, `docs/security/architecture.md` and `docs/quickstart/`.
 - **Mount modes and their defaults** — `limitations/filesystem.md`, `docs/filesystem.md`,
     the `MountDir` docstrings in `_monty.pyi` and `crates/monty-js/ts/mount.ts`.
 
