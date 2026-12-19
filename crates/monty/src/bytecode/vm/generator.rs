@@ -172,8 +172,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
         Type::WalkGenerator.into()
     }
 
-    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Ok(Some(identity_hash(self.id())))
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
 
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {

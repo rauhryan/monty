@@ -31,7 +31,7 @@ pub struct CodeBuilder {
     /// Exception handler entries.
     exception_table: Vec<ExceptionEntry>,
 
-    /// Lexical cleanup ownership for experimental native cancellation.
+    /// Lexical cleanup regions protected during host cancellation.
     native_cleanup: Vec<(u32, u32)>,
     native_cleanup_entries: Vec<u32>,
     native_matching: Vec<(u32, u32, u16)>,
@@ -177,6 +177,20 @@ impl CodeBuilder {
                 kwname_ids,
             },
         )
+    }
+
+    /// Truth-tests before branching so the conversion can suspend.
+    pub fn emit_truth_jump(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::ToBool)?;
+        self.emit_jump(op)
+    }
+
+    /// Preserves the original operand on the jump path, dropping it on fall-through.
+    pub fn emit_truth_jump_or_pop(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::Dup)?;
+        let jump = self.emit_truth_jump(op)?;
+        self.emit(Opcode::Pop)?;
+        Ok(jump)
     }
 
     /// Emits a forward jump instruction, returning a label to patch later.

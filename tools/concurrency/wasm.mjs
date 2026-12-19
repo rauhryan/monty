@@ -10,16 +10,19 @@ const mode = rawMode.replace(/-step$/, '')
 const directory = new URL('../../crates/monty-js/dist/worker/component/', import.meta.url)
 const imports = new WASIShim({ sandbox: { preopens: {}, env: {}, args: [] } }).getImportObject()
 const component = await instantiate(async path => WebAssembly.compile(await readFile(new URL(path, directory))), imports)
-assert.equal(component.worker.cancellationContract(), 8)
-function decodeRecord(values, index, summary) {
+assert.equal(component.worker.cancellationContract(), 9)
+function decodeRecord(values, index, kind) {
   function node(id) {
     assert(Number.isInteger(id) && id >= 0 && id < values.nodes.length, 'invalid reference')
     return values.nodes[id]
   }
   const record = node(index)
   assert.equal(record.tag, 'dict')
-  const keys = summary ? ['type','message','message_truncated','representation']
-    : ['status','reason','value','error','interrupted_error','value_export_error']
+  const keys = kind === 'summary'
+    ? ['type','message','message_truncated','representation','chain','chain_truncated']
+    : kind === 'chain'
+      ? ['relation','type','message','message_truncated']
+      : ['status','reason','value','error','interrupted_error','value_export_error']
   const seen = new Set()
   for (const pair of record.val) {
     const key = node(pair.key)
@@ -28,19 +31,44 @@ function decodeRecord(values, index, summary) {
     seen.add(key.val)
     node(pair.value)
   }
-  assert.equal(seen.size, keys.length)
-  return Object.fromEntries(record.val.map(pair => {
+  if (kind === 'summary') {
+    for (const required of ['type','message','message_truncated','representation']) {
+      assert(seen.has(required), 'missing key')
+    }
+    assert.equal(seen.has('chain'), seen.has('chain_truncated'), 'chain and chain_truncated must appear together')
+  } else {
+    assert.equal(seen.size, keys.length)
+  }
+  const decoded = Object.fromEntries(record.val.map(pair => {
     const key = node(pair.key).val
     const value = node(pair.value)
-    if (!summary && key === 'interrupted_error' && value.tag !== 'none') return [key,decodeRecord(values,pair.value,true)]
-    if (summary && key === 'message_truncated') {
+    if (kind === 'outcome' && key === 'interrupted_error' && value.tag !== 'none') {
+      return [key,decodeRecord(values,pair.value,'summary')]
+    }
+    if (kind === 'summary' && key === 'chain') {
+      assert.equal(value.tag,'list-value')
+      assert(value.val.length <= 4, 'chain exceeds bound')
+      return [key,[...value.val].map(item => decodeRecord(values,item,'chain'))]
+    }
+    if ((kind === 'summary' && key === 'chain_truncated') || (kind !== 'outcome' && key === 'message_truncated')) {
       assert.equal(value.tag,'boolean'); assert.equal(typeof value.val,'boolean'); return [key,value.val]
     }
+    if (kind === 'chain' && key === 'relation') {
+      assert.equal(value.tag,'text'); assert(value.val === 'cause' || value.val === 'context'); return [key,value.val]
+    }
+    if (kind === 'summary' && key === 'representation') {
+      assert.equal(value.tag,'text'); assert.equal(value.val,'metadata-only'); return [key,value.val]
+    }
     if (value.tag === 'none') {
-      assert(['message','value','error','interrupted_error','value_export_error'].includes(key)); return [key,null]
+      const nullable = kind === 'outcome' ? ['value','error','interrupted_error','value_export_error'] : ['message']
+      assert(nullable.includes(key)); return [key,null]
     }
     assert.equal(value.tag,'text'); assert.equal(typeof value.val,'string'); return [key,value.val]
   }))
+  if (kind === 'summary' && 'chain' in decoded) {
+    assert(decoded.chain.length > 0 || decoded.chain_truncated, 'unchained summary must omit chain and chain_truncated')
+  }
+  return decoded
 }
 function dispatch(request) {
   const result = component.worker.dispatch(request)
@@ -79,7 +107,7 @@ function boundary(event) {
   if (event.tag === 'resolve-futures') return [event, {calls, pending:[...event.val.pendingCallIds].sort((a,b) => a-b)}]
   assert.equal(event.tag, 'complete', JSON.stringify(event))
   const node = event.val.values.nodes[event.val.value]
-  return [event, {complete:node.tag === 'text' ? JSON.parse(node.val) : decodeRecord(event.val.values,event.val.value,false)}]
+  return [event, {complete:node.tag === 'text' ? JSON.parse(node.val) : decodeRecord(event.val.values,event.val.value,'outcome')}]
 }
 assert.equal(dispatch({tag:'configure',val:{scriptName:'concurrent_io.py',typeCheck:false,typeCheckFormat:'full',typeCheckColor:false}}).tag,'ok')
 let event

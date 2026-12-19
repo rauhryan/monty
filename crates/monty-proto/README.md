@@ -171,6 +171,14 @@ The worker creates a settled awaitable and continues, avoiding a separate `Resol
 Synchronous returns still use `ResumeCall`; clients may also ignore the hint and register a pending future as before.
 Older workers omit the flag, which defaults to false, so newer clients retain the existing reply sequence.
 
+At `ResolveFutures`, set `ResumeFutures.native_cancel` to cancel the suspended run and its live tasks.
+The WIT equivalent is `futures-request.native-cancel`.
+Omit the field to send only replies.
+The worker validates the batch, then applies cancellation before delivering replies.
+The first reason wins, including an empty string.
+Keep answering protected cleanup calls until the run completes.
+A client cannot send cancellation in an eager reply to a `FunctionCall` or `OsCall`.
+
 Calls to async host functions start without suspending when the client sets `Configure.accepts_streamed_calls` and the feed
 sets `Feed.stream_async_calls`; a client answering every call itself, as `feed_start` does, leaves the feed's flag unset.
 A call is eligible when its callee's `Function` value has `is_async` set, or when the call has no receiver and the
@@ -196,8 +204,3 @@ must clear it.
 - [`monty-type-checking`](https://crates.io/crates/monty-type-checking) — type checking of sandboxed code, powered by [ty](https://docs.astral.sh/ty/).
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
 - [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing.
-
-The optional experimental `ResumeFutures.native_cancel` string requests native single-task cancellation before processing the same batch's results.
-Absent preserves ordinary semantics; empty is a present first cause.
-It is accepted only at ResolveFutures for a single native main task directly blocked on one external future.
-The WIT `futures-request.native-cancel` field carries the same input.

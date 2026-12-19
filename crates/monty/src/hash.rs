@@ -124,7 +124,7 @@ impl<'de> serde::Deserialize<'de> for HashValue {
 /// Hashes a float so that an integral value hashes like the equal `int`
 /// (`hash(1.0) == hash(1)`, `2.0**100` like `2**100`), which dict lookup
 /// across the numeric tower relies on; anything else hashes its bits.
-pub(crate) fn hash_f64(f: f64) -> HashValue {
+pub(crate) fn hash_f64(f: f64, width: HashWidth) -> HashValue {
     // 2^63, the first power of two past i64::MAX (exactly representable).
     const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
     if f.fract() != 0.0 || !f.is_finite() {
@@ -133,7 +133,7 @@ pub(crate) fn hash_f64(f: f64) -> HashValue {
         #[expect(clippy::cast_possible_truncation)]
         HashValue::new((f as i64).cast_unsigned())
     } else {
-        hash_python_long_int(&BigInt::from_f64(f).expect("finite f64 converts to BigInt"))
+        hash_python_long_int(&BigInt::from_f64(f).expect("finite f64 converts to BigInt"), width)
     }
 }
 
@@ -149,14 +149,36 @@ pub(crate) fn hash_one(value: impl Hash) -> HashValue {
     HashValue::new(hasher.finish())
 }
 
+/// Dicts and sets persist hashes. New sessions encode indices and lengths as
+/// u64 on every target. Older 32-bit sessions keep their original encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum HashWidth {
+    Portable,
+    Legacy32,
+}
+
+impl HashWidth {
+    #[inline]
+    pub(crate) fn write_index(self, hasher: &mut DefaultHasher, index: usize) {
+        match self {
+            Self::Portable => hasher.write_u64(index as u64),
+            // New values added to a legacy session use the same low 32 bits.
+            #[expect(clippy::cast_possible_truncation)]
+            Self::Legacy32 => hasher.write_u32(index as u32),
+        }
+    }
+}
+
 /// Hashes a heap value by its identity (`HeapId`).
 ///
 /// The canonical hash for objects that compare by identity — user classes,
 /// instances, bound methods, and cells (CPython's default for objects without
 /// a user `__hash__`). Keeps the `DefaultHasher` boilerplate in one place.
 #[inline]
-pub(crate) fn identity_hash(id: HeapId) -> HashValue {
-    hash_one(id)
+pub(crate) fn identity_hash(id: HeapId, width: HashWidth) -> HashValue {
+    let mut hasher = DefaultHasher::new();
+    width.write_index(&mut hasher, id.index());
+    HashValue::new(hasher.finish())
 }
 
 /// Hashes a value with no heap identity (a builtin, type, marker or singleton)
@@ -184,9 +206,10 @@ pub(crate) fn hash_python_str(s: &str) -> HashValue {
 /// Counterpart to [`hash_python_str`] for `bytes`. Used by both heap `Bytes`
 /// and the interned bytes table.
 #[inline]
-pub(crate) fn hash_python_bytes(b: &[u8]) -> HashValue {
+pub(crate) fn hash_python_bytes(b: &[u8], width: HashWidth) -> HashValue {
     let mut hasher = DefaultHasher::new();
-    b.hash(&mut hasher);
+    width.write_index(&mut hasher, b.len());
+    hasher.write(b);
     HashValue::new(hasher.finish())
 }
 
@@ -199,14 +222,16 @@ pub(crate) fn hash_python_bytes(b: &[u8]) -> HashValue {
 /// Used by heap `LongInt::py_hash` and by `Interns::long_int_hash` so that
 /// interned and heap-allocated long ints with equal value hash identically.
 #[inline]
-pub(crate) fn hash_python_long_int(bi: &BigInt) -> HashValue {
+pub(crate) fn hash_python_long_int(bi: &BigInt, width: HashWidth) -> HashValue {
     if let Some(i) = bi.to_i64() {
         HashValue::new(i.cast_unsigned())
     } else {
         let mut hasher = DefaultHasher::new();
         let (sign, bytes) = bi.to_bytes_le();
-        sign.hash(&mut hasher);
-        bytes.hash(&mut hasher);
+        // The derived Sign hash wrote an isize discriminant, then the byte slice wrote its usize length.
+        width.write_index(&mut hasher, sign as usize);
+        width.write_index(&mut hasher, bytes.len());
+        hasher.write(&bytes);
         HashValue::new(hasher.finish())
     }
 }
@@ -264,7 +289,7 @@ impl WithHash<Vec<u8>> {
     /// Construct from an owned `Vec<u8>`, hashing via [`hash_python_bytes`].
     #[inline]
     pub fn for_bytes(value: Vec<u8>) -> Self {
-        let hash = hash_python_bytes(&value);
+        let hash = hash_python_bytes(&value, HashWidth::Portable);
         Self { value, hash }
     }
 }
@@ -273,7 +298,7 @@ impl WithHash<BigInt> {
     /// Construct from an owned `BigInt`, hashing via [`hash_python_long_int`].
     #[inline]
     pub fn for_long_int(value: BigInt) -> Self {
-        let hash = hash_python_long_int(&value);
+        let hash = hash_python_long_int(&value, HashWidth::Portable);
         Self { value, hash }
     }
 }

@@ -5,13 +5,15 @@ use monty::cancellation_test_hooks;
 use monty::{Dump, ReplProgress, Session, SessionRef, dump};
 use monty_types::{ExcType, ExtFunctionResult, MontyException, MontyObject, PrintWriter};
 
-use super::support::{checked_run, new_repl};
+use super::support::{checked_run, new_repl, restore_after_disposal};
 
-/// The scheduler runs host-dialect generators on task frames.
 /// Both original and loaded graphs reclaim aliases/cycles before heap teardown.
 #[test]
-fn host_coroutine_cleanup_releases_aliases_and_cycles() {
-    let definitions = include_str!("../fixtures/concurrency/native_cleanup/semantics.py");
+fn async_cleanup_releases_aliases_and_cycles() {
+    let definitions = concat!(
+        "import asyncio\n",
+        include_str!("../fixtures/concurrency/native_cleanup/semantics.py")
+    );
     let mut repl = new_repl();
     repl.feed_run(
         definitions,
@@ -21,7 +23,7 @@ fn host_coroutine_cleanup_releases_aliases_and_cycles() {
     .unwrap();
     let baseline = repl.heap_entry_count();
     let mut progress = repl
-        .feed_start("semantic_body()._native1()", vec![], PrintWriter::Stdout)
+        .feed_start("asyncio.run(semantic_body())", vec![], PrintWriter::Stdout)
         .unwrap();
     for phase in ["read", "audit", "close"] {
         let call = progress.into_function_call().unwrap();
@@ -76,7 +78,7 @@ fn host_coroutine_cleanup_releases_aliases_and_cycles() {
 
 /// Opt-in yields must not change ordinary send, delegation or asyncio await.
 #[test]
-fn host_coroutines_require_explicit_native_entry() {
+fn generator_entry_preserves_ordinary_iteration() {
     checked_run(
         r#"
 import asyncio
@@ -112,25 +114,26 @@ None
 /// Distinct upstream tasks own native generator chains; reversed host results
 /// wake the right chain without a Python ready queue or trampoline.
 #[test]
-fn gather_routes_reversed_replies_to_host_coroutines() {
+fn gather_routes_reversed_replies_to_delegating_generators() {
     let mut repl = new_repl();
     repl.feed_run(
-        "from __monty_host__ import host_coroutines\ndef request(label):\n    return (yield exchange(label))\nasync def body(label):\n    return await request(label)",
+        r"
+import asyncio
+
+def request(label):
+    return (yield exchange(label))
+
+def body(label):
+    return (yield from request(label))
+",
         vec![("exchange".into(), MontyObject::function("exchange", None))],
-        PrintWriter::Stdout,
-    ).unwrap();
-    // This feed has ordinary async semantics; the host-mode bodies above keep
-    // their compiled identity. Both share the same intern table and heap.
-    repl.feed_run(
-        "import asyncio\nasync def wrapper(label):\n    return body(label)._native1()",
-        vec![],
         PrintWriter::Stdout,
     )
     .unwrap();
     let baseline = repl.heap_entry_count();
     let mut progress = repl
         .feed_start(
-            "await asyncio.gather(wrapper('A'), wrapper('B'))",
+            "await asyncio.gather(body('A'), body('B'))",
             vec![],
             PrintWriter::Stdout,
         )
@@ -225,11 +228,8 @@ fn caught_cancellation_releases_diagnostic_owners() {
         for restoring in [false, true] {
             let mut repl = new_repl();
             repl.feed_run(
-                r"from __monty_host__ import host_coroutines
-import asyncio
+                r"import asyncio
 TRACE = []
-def operation(name):
-    return (yield exchange(name))
 async def catch_cancellation(mode):
     token = []
     token.append(token)
@@ -240,11 +240,11 @@ async def catch_cancellation(mode):
             raise original
         finally:
             assert original is alias
-            await operation('cleanup')
+            await exchange('cleanup')
             assert original is alias
     except asyncio.CancelledError as signal:
         assert str(signal) == ''
-        await operation('recovery')
+        await exchange('recovery')
         if mode == 'unsupported':
             return TypeError(token)
         if mode == 'partial':
@@ -258,7 +258,7 @@ async def catch_cancellation(mode):
             let baseline = repl.heap_entry_count();
             let mut progress = repl
                 .feed_start(
-                    &format!("catch_cancellation('{mode}')._native1()"),
+                    &format!("asyncio.run(catch_cancellation('{mode}'))"),
                     vec![],
                     PrintWriter::Stdout,
                 )
@@ -339,7 +339,7 @@ fn cancelled_cleanup_live_ownership() {
     .unwrap();
     let baseline = repl.heap_entry_count();
     let mut progress = repl
-        .feed_start("cancellation_body()._native1()", vec![], PrintWriter::Stdout)
+        .feed_start("asyncio.run(cancellation_body())", vec![], PrintWriter::Stdout)
         .unwrap();
     for (phase, trace) in [
         ("body", "[]"),
@@ -420,7 +420,7 @@ fn cleanup_exit_pending_owner_census() {
         let baseline = repl.heap_entry_count();
         let mut progress = repl
             .feed_start(
-                &format!("cleanup_exit_entry('{mode}')._native1()"),
+                &format!("asyncio.run(cleanup_exit_entry('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -502,11 +502,11 @@ fn cancellation_dispatch_owner_census() {
     for mode in ["error", "cleanup_error"] {
         let mut repl = new_repl();
         repl.feed_run(
-            r"from __monty_host__ import host_coroutines
+            r"import asyncio
 import json
 TRACE = []
-def operation(name):
-    return json.loads((yield exchange(json.dumps({'phase': name}))))
+async def operation(name):
+    return json.loads(await exchange(json.dumps({'phase': name})))
 def choose():
     TRACE.append('FORBIDDEN-match')
     return TypeError
@@ -540,7 +540,7 @@ async def cleanup_exit_entry(mode):
         let baseline = repl.heap_entry_count();
         let mut progress = repl
             .feed_start(
-                &format!("cleanup_exit_entry('{mode}')._native1()"),
+                &format!("asyncio.run(cleanup_exit_entry('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -615,12 +615,11 @@ fn cancellation_active_selector_owner_census() {
     ] {
         let mut repl = new_repl();
         repl.feed_run(
-            r"from __monty_host__ import host_coroutines
+            r"import asyncio
 import json
-import asyncio
 TRACE = []
-def operation(name):
-    return json.loads((yield exchange(json.dumps({'phase': name}))))
+async def operation(name):
+    return json.loads(await exchange(json.dumps({'phase': name})))
 async def choose(mode):
     try:
         if mode != 'implicit':
@@ -658,7 +657,7 @@ async def cleanup_exit_entry(mode):
         let baseline = repl.heap_entry_count();
         let mut progress = repl
             .feed_start(
-                &format!("cleanup_exit_entry('{mode}')._native1()"),
+                &format!("asyncio.run(cleanup_exit_entry('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -758,7 +757,7 @@ fn check_cancellation_export(mode: &str) {
         let baseline = repl.heap_entry_count();
         let mut progress = Some(
             repl.feed_start(
-                &format!("cancel_during_cleanup('{mode}')._native1()"),
+                &format!("asyncio.run(cancel_during_cleanup('{mode}'))"),
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -884,4 +883,218 @@ fn check_cancellation_export(mode: &str) {
         .unwrap();
         assert_eq!(repl.heap_entry_count(), baseline, "{mode}: terminal before teardown");
     }
+}
+
+/// Check delivery from both a protected exit and a suspended exception selector.
+#[test]
+fn interrupted_error_chaining_semantics_and_snapshots() {
+    let cause = |kind, msg| link("cause", kind, msg, false);
+    let context = |kind, msg| link("context", kind, Some(msg), false);
+    let root = |kind, msg, links| diagnostic(kind, Some(msg), false, links, false);
+    let explicit = root("RuntimeError", "ROOT", vec![cause("ValueError", Some("CAUSE"))]);
+    let cases = [
+        ("unchained", root("TypeError", "ROOT", vec![])),
+        ("cause_and_context", explicit.clone()),
+        ("selector", explicit),
+        ("from_none", root("RuntimeError", "ROOT", vec![])),
+        ("handled_history", root("ValueError", "ROOT", vec![])),
+        (
+            "cleanup_context",
+            root("RuntimeError", "CLEANUP", vec![context("ValueError", "BODY")]),
+        ),
+        (
+            "mixed_depth_exact",
+            root(
+                "RuntimeError",
+                "ROOT",
+                vec![
+                    cause("LookupError", Some("E1")),
+                    context("TypeError", "E2"),
+                    cause("ValueError", Some("E3")),
+                    context("KeyError", "E4"),
+                ],
+            ),
+        ),
+        (
+            "null_and_empty",
+            diagnostic(
+                "RuntimeError",
+                None,
+                false,
+                vec![cause("ValueError", Some("")), cause("KeyError", None)],
+                false,
+            ),
+        ),
+        (
+            "cyclic_args",
+            diagnostic(
+                "TypeError",
+                None,
+                false,
+                vec![cause("ValueError", Some("MID")), cause("KeyError", None)],
+                false,
+            ),
+        ),
+    ];
+    for (name, expected) in cases {
+        check_chain(name, expected);
+    }
+}
+
+#[test]
+fn interrupted_error_chaining_bounds_cycles_and_utf8_budget() {
+    check_chain(
+        "depth_limit",
+        diagnostic(
+            "OSError",
+            Some("ROOT"),
+            false,
+            vec![
+                link("cause", "RuntimeError", Some("L1"), false),
+                link("cause", "ValueError", Some("L2"), false),
+                link("cause", "TypeError", Some("L3"), false),
+                link("cause", "LookupError", Some("L4"), false),
+            ],
+            true,
+        ),
+    );
+    check_chain(
+        "self_cycle",
+        diagnostic("ValueError", Some("SELF"), false, vec![], true),
+    );
+    check_chain(
+        "two_cycle",
+        diagnostic(
+            "ValueError",
+            Some("A"),
+            false,
+            vec![link("cause", "TypeError", Some("B"), false)],
+            true,
+        ),
+    );
+    // The second link leaves one byte free, too little for the third link's first character.
+    check_chain(
+        "utf8_budget",
+        diagnostic(
+            "RuntimeError",
+            Some(&"R".repeat(4096)),
+            true,
+            vec![
+                link("cause", "ValueError", Some(&"A".repeat(3000)), false),
+                link("cause", "KeyError", Some(&format!("B{}", "é".repeat(547))), true),
+                link("cause", "LookupError", Some(""), true),
+            ],
+            false,
+        ),
+    );
+}
+
+/// Compare the entire terminal result, including omission of both chain fields on unchained errors.
+fn check_chain(name: &str, expected: MontyObject) {
+    let (entry, first) = if name == "selector" {
+        ("asyncio.run(active_selector_chain())".to_owned(), "selector")
+    } else {
+        (format!("asyncio.run(trigger_chain('{name}'))"), "cleanup")
+    };
+    let outcome = MontyObject::dict([
+        (MontyObject::string("status"), MontyObject::string("cancelled")),
+        (MontyObject::string("reason"), MontyObject::string("FIRST")),
+        (MontyObject::string("value"), MontyObject::string("recovered")),
+        (MontyObject::string("error"), MontyObject::none()),
+        (MontyObject::string("interrupted_error"), expected),
+        (MontyObject::string("value_export_error"), MontyObject::none()),
+    ]);
+    let mut repl = new_repl();
+    repl.feed_run(
+        include_str!("../fixtures/concurrency/native_cleanup/interrupted_chain.py"),
+        vec![("exchange".into(), MontyObject::function("exchange", None))],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let baseline = repl.heap_entry_count();
+    for restore in [false, true] {
+        let mut progress = repl.feed_start(&entry, vec![], PrintWriter::Disabled).unwrap();
+        for phase in [first, "recovery"] {
+            let call = progress.into_function_call().unwrap();
+            assert_eq!(call.args.arg(0).unwrap().as_str(), Some(phase), "{name}");
+            progress = call.resume_pending(PrintWriter::Disabled).unwrap();
+            if phase == first {
+                // The selector is interruptible. Protected cleanup still needs its reply.
+                progress = progress
+                    .into_resolve_futures()
+                    .unwrap()
+                    .resume_native(vec![], Some("FIRST".into()), PrintWriter::Disabled)
+                    .unwrap();
+                if first == "selector" {
+                    continue;
+                }
+            }
+            if restore {
+                progress = restore_after_disposal(
+                    progress,
+                    "chain.py",
+                    baseline,
+                    "TRACE = []\npulse = []\npulse = None",
+                    format!("{name}/{phase}"),
+                );
+            }
+            let pending = progress.into_resolve_futures().unwrap();
+            let id = pending.pending_call_ids()[0];
+            progress = pending
+                .resume_native(
+                    vec![(id, ExtFunctionResult::Return(MontyObject::none()))],
+                    Some("REPEAT".into()),
+                    PrintWriter::Disabled,
+                )
+                .unwrap();
+        }
+        let (completed, result) = progress.into_complete().unwrap();
+        assert_eq!(result, outcome, "{name}, restore={restore}");
+        repl = completed;
+        repl.feed_run(
+            "assert TRACE == [['caught', 'FIRST']]\nTRACE = []\npulse = []\npulse = None",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+        assert_eq!(repl.heap_entry_count(), baseline, "{name}, restore={restore}");
+    }
+}
+
+fn diagnostic(
+    kind: &str,
+    message: Option<&str>,
+    clipped: bool,
+    links: Vec<MontyObject>,
+    truncated: bool,
+) -> MontyObject {
+    let mut fields = vec![
+        (MontyObject::string("type"), MontyObject::string(kind)),
+        (
+            MontyObject::string("message"),
+            message.map_or_else(MontyObject::none, MontyObject::string),
+        ),
+        (MontyObject::string("message_truncated"), MontyObject::bool(clipped)),
+        (
+            MontyObject::string("representation"),
+            MontyObject::string("metadata-only"),
+        ),
+    ];
+    if !links.is_empty() || truncated {
+        fields.push((MontyObject::string("chain"), MontyObject::list(links)));
+        fields.push((MontyObject::string("chain_truncated"), MontyObject::bool(truncated)));
+    }
+    MontyObject::dict(fields)
+}
+
+fn link(relation: &str, kind: &str, message: Option<&str>, clipped: bool) -> MontyObject {
+    MontyObject::dict([
+        (MontyObject::string("relation"), MontyObject::string(relation)),
+        (MontyObject::string("type"), MontyObject::string(kind)),
+        (
+            MontyObject::string("message"),
+            message.map_or_else(MontyObject::none, MontyObject::string),
+        ),
+        (MontyObject::string("message_truncated"), MontyObject::bool(clipped)),
+    ])
 }

@@ -45,7 +45,7 @@ fn ownership_queue_delivery_and_retention() {
             let Value::Ref(id) = &put else { unreachable!() };
             vm.prepare_queue_operation(*id, &Awaiter::Task(task)).unwrap();
             vm.scheduler.block_current_on(*id, vm.heap);
-            vm.wake_queue_operation(*id);
+            vm.scheduler.pump_queue(*qid, vm.heap);
             assert_eq!(queue_counts(&vm, *qid), (0, 0, 1, true));
             vm.cancel_child_task(task, "guest");
             vm.scheduler.remove_from_ready_queue(task);
@@ -64,7 +64,7 @@ fn ownership_queue_delivery_and_retention() {
             let Value::Ref(id) = &put else { unreachable!() };
             vm.prepare_queue_operation(*id, &Awaiter::Task(task)).unwrap();
             vm.scheduler.block_current_on(*id, vm.heap);
-            vm.wake_queue_operation(*id);
+            vm.scheduler.pump_queue(*qid, vm.heap);
             vm.scheduler.remove_from_ready_queue(task);
             vm.activate_task(task).unwrap();
             vm.pop().drop_with(&mut vm);
@@ -75,7 +75,7 @@ fn ownership_queue_delivery_and_retention() {
             let Value::Ref(id) = &get else { unreachable!() };
             vm.prepare_queue_operation(*id, &Awaiter::Task(task)).unwrap();
             vm.scheduler.block_current_on(*id, vm.heap);
-            vm.wake_queue_operation(*id);
+            vm.scheduler.pump_queue(*qid, vm.heap);
             assert_eq!(queue_counts(&vm, *qid), (1, 1, 0, true));
             vm.cancel_child_task(task, "guest");
             vm.scheduler.remove_from_ready_queue(task);
@@ -92,7 +92,7 @@ fn ownership_queue_delivery_and_retention() {
             let Value::Ref(id) = &get else { unreachable!() };
             vm.prepare_queue_operation(*id, &Awaiter::Task(task)).unwrap();
             vm.scheduler.block_current_on(*id, vm.heap);
-            vm.wake_queue_operation(*id);
+            vm.scheduler.pump_queue(*qid, vm.heap);
             vm.scheduler.remove_from_ready_queue(task);
             vm.activate_task(task).unwrap();
             assert!(matches!(vm.stack.last(), Some(Value::Ref(id)) if *id == cycle));
@@ -156,7 +156,7 @@ fn ownership_queue_public_host_isolation() {
                 let task = TaskId::default();
                 vm.prepare_queue_operation(*id, &Awaiter::Task(task)).unwrap();
                 vm.scheduler.block_current_on(*id, vm.heap);
-                vm.wake_queue_operation(*id);
+                vm.scheduler.pump_queue(*qid, vm.heap);
                 assert_eq!(queue_counts(&vm, *qid), (0, 0, 1, true));
                 vm.resolve_future(u32::MAX, Value::Int(999));
                 assert_eq!(queue_counts(&vm, *qid), (0, 0, 1, true));
@@ -168,7 +168,7 @@ fn ownership_queue_public_host_isolation() {
                 let Value::Ref(id) = &get else { unreachable!() };
                 vm.prepare_queue_operation(*id, &Awaiter::Task(task)).unwrap();
                 vm.scheduler.block_current_on(*id, vm.heap);
-                vm.wake_queue_operation(*id);
+                vm.scheduler.pump_queue(*qid, vm.heap);
                 assert_eq!(queue_counts(&vm, *qid), (1, 1, 0, true));
                 vm.resolve_future(u32::MAX, Value::Int(999));
                 assert_eq!(queue_counts(&vm, *qid), (1, 1, 0, true));

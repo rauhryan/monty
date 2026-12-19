@@ -35,9 +35,9 @@ impl<'h> PyAttrs<'h> for Object {
         Value::from(BuiltinsFunctions::ObjectSetattr)
     }
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::from(BuiltinsFunctions::ObjectNew)
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        builtin_object_new(vm, args)
     }
 
     #[pyvalue(DunderInit)]
@@ -90,8 +90,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
     }
 
     /// Uses the persisted heap ID so dict and set keys keep their hash after restore.
-    fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Ok(Some(identity_hash(self.id())))
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
 
     /// Returns `NotImplemented` for a different object so its `__eq__` can run.

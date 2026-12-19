@@ -18,6 +18,7 @@ use crate::{
 pub(crate) mod _io;
 pub(crate) mod annotationlib;
 pub(crate) mod anyio;
+pub(crate) mod ast;
 pub(crate) mod asyncio;
 pub(crate) mod base64;
 pub(crate) mod binascii;
@@ -129,6 +130,8 @@ pub(crate) enum StandardLib {
     UnderIo,
     /// The `pydantic` module: `TypeAdapter` and `ValidationError`.
     Pydantic,
+    /// The `ast` module providing `literal_eval()`.
+    Ast,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -173,6 +176,7 @@ impl StandardLib {
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
             StaticStrings::Pydantic => Some(Self::Pydantic),
+            StaticStrings::Ast => Some(Self::Ast),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -224,6 +228,7 @@ impl StandardLib {
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
             Self::Pydantic => pydantic::create_module(vm),
+            Self::Ast => ast::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -239,6 +244,7 @@ impl StandardLib {
     fn excluded_from_all(self) -> Option<&'static [StaticStrings]> {
         match self {
             Self::Builtins
+            | Self::Ast
             | Self::Sys
             | Self::Anyio
             | Self::Math
@@ -282,7 +288,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x2f6f_b6ee_cdef_0117)]
+#[monty_macros::explicit_discriminants(checksum = 0xbf05_533e_1a91_a4dd)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -321,7 +327,7 @@ pub(crate) enum ModuleFunctions {
     Annotationlib(annotationlib::AnnotationlibFunctions) = 31,
     Statistics(statistics::StatisticsFunctions) = 32,
     /// `gc` module functions — only present under the `test-hooks` feature.
-    /// See [`gc`] for why it is gated; test-only variants are grouped last.
+    /// See [`gc`] for why it is gated.
     #[cfg(feature = "test-hooks")]
     Gc(gc::GcFunctions) = 33,
     /// `sys` module functions — only present under the `test-hooks` feature.
@@ -332,6 +338,7 @@ pub(crate) enum ModuleFunctions {
     Sys(sys::SysFunctions) = 34,
     Io(_io::IoFunctions) = 35,
     Descriptor(DescriptorMethod) = 36,
+    Ast(ast::AstFunctions) = 37,
 }
 
 impl fmt::Display for ModuleFunctions {
@@ -370,6 +377,7 @@ impl fmt::Display for ModuleFunctions {
             Self::Annotationlib(func) => write!(f, "{func}"),
             Self::Statistics(func) => write!(f, "{func}"),
             Self::Io(func) => write!(f, "{func}"),
+            Self::Ast(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
             Self::Gc(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
@@ -413,6 +421,7 @@ impl ModuleFunctions {
             Self::Annotationlib(_) => "annotationlib",
             Self::Statistics(_) => "statistics",
             Self::Io(_) => "_io",
+            Self::Ast(_) => "ast",
             #[cfg(feature = "test-hooks")]
             Self::Gc(_) => "gc",
             #[cfg(feature = "test-hooks")]
@@ -459,6 +468,7 @@ impl ModuleFunctions {
             Self::Annotationlib(functions) => annotationlib::call(vm, functions, args),
             Self::Statistics(functions) => statistics::call(vm, functions, args).map(CallResult::Value),
             Self::Io(functions) => _io::call(vm, functions, args),
+            Self::Ast(functions) => ast::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
             Self::Gc(functions) => gc::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]

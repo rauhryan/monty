@@ -36,14 +36,18 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'snapshots').mkdir()
-            items = {}
-            for index in range(6):
-                path = root / 'snapshots' / f'{index}.bin'
-                path.write_bytes(b'MONTY\0' + (40).to_bytes(2, 'little'))
-                items[str(index)] = {'file': str(path.relative_to(root)), 'sha256': run.digest(path)}
             manifest = root / 'baseline.json'
-            manifest.write_text(json.dumps({'schema': 1, 'format': 40, 'snapshots': items}))
-            baseline.load_manifest(manifest)
+            for version in (64, 40):
+                items = {}
+                for index in range(6):
+                    path = root / 'snapshots' / f'{index}.bin'
+                    path.write_bytes(b'MONTY\0' + version.to_bytes(2, 'little'))
+                    items[str(index)] = {'file': str(path.relative_to(root)), 'sha256': run.digest(path)}
+                manifest.write_text(json.dumps({'schema': 1, 'format': version, 'snapshots': items}))
+                baseline.load_manifest(manifest)
+            manifest.write_text(json.dumps({'schema': 1, 'format': 65, 'snapshots': items}))
+            with self.assertRaisesRegex(ValueError, 'unsupported baseline manifest'):
+                baseline.load_manifest(manifest)
             manifest.write_text(json.dumps({'schema': 1, 'format': 62, 'snapshots': items}))
             with self.assertRaisesRegex(ValueError, 'wrong producer snapshot version'):
                 baseline.load_manifest(manifest)
@@ -113,7 +117,7 @@ class RunnerTests(unittest.TestCase):
                     run.authenticate(path)
 
     def test_suite_inventory(self):
-        self.assertEqual(len(run.preflight()), 33)
+        self.assertEqual(len(run.preflight()), 34)
         cases = run.preflight('asynccontextmanager')
         self.assertEqual(len(cases), 7)
         self.assertEqual(sum(case['oracle_labels'] is not None for case in cases.values()), 6)

@@ -113,7 +113,10 @@ def terminal(raw, case):
         check(equal(raw['complete'], case['result']), 'wrong final value: ' + repr(raw))
 
 
-def run_case(case, command, source, directory):
+def run_case(case, command, source, directory, *, branch_command=None):
+    """Compare uninterrupted execution with two restores at each cut, optionally across runtimes."""
+    if branch_command is None:
+        branch_command = command
     directory.mkdir()
     evidence = []
     snapshots = []
@@ -152,7 +155,7 @@ def run_case(case, command, source, directory):
             target = directory / f'cut-{index + 1}.bin'
             raw = invoke(command, ['resume' + suffix, snapshot, json.dumps(batch), target], evidence)
             branch = directory / f'branch-{index}.bin'
-            second = invoke(command, ['resume' + suffix, snapshot, json.dumps(batch), branch], evidence)
+            second = invoke(branch_command, ['resume' + suffix, snapshot, json.dumps(batch), branch], evidence)
             check(
                 equal(raw, second) and digest(snapshot) == original,
                 'restore branching mismatch',
@@ -160,7 +163,7 @@ def run_case(case, command, source, directory):
             if branch.exists():
                 check(
                     equal(
-                        invoke(command, ['dispose', branch], evidence),
+                        invoke(branch_command, ['dispose', branch], evidence),
                         {'disposed': True},
                     ),
                     'branch disposal failed',

@@ -102,7 +102,7 @@ impl VM<'_> {
         let HeapData::ExternalFuture(future) = self.heap.get(id) else {
             unreachable!()
         };
-        let Some(child) = &future.child else { return Ok(()) };
+        let child = future.child.as_ref().expect("owned child");
         self.check_child_owner(child)?;
         let owner = child.owner;
         if !matches!(awaiter, Awaiter::Task(task) if *task == owner) {

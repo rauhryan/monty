@@ -63,11 +63,13 @@ impl VM<'_> {
     /// Latch the first request. Protected cleanup and child drains keep their replies.
     pub(super) fn cancel_child_task(&mut self, id: TaskId, reason: &str) {
         let task = self.scheduler.get_task_mut(id);
-        let cancel = task.native_cancel.get_or_insert_with(|| NativeCancellation {
-            reason: reason.to_owned(),
-            delivered: false,
-            revoked: None,
-            interrupted_error: None,
+        let cancel = task.native_cancel.get_or_insert_with(|| {
+            Box::new(NativeCancellation {
+                reason: reason.to_owned(),
+                delivered: false,
+                revoked: None,
+                interrupted_error: None,
+            })
         });
         if task.native_protected || task.gather_protected || task.drain.is_some() {
             return;

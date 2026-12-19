@@ -123,7 +123,10 @@ token = []
 token.append(token)
 error = ValueError(token)
 token.append(error)
+entered = []
 async def checkpoint():
+    entered.append(True)
+    await asyncio.sleep(0)
     assert False
 async def main():
     for i in range(64):
@@ -139,6 +142,7 @@ async def main():
             with anyio.CancelScope(shield=True):
                 assert not scope.cancelled_caught
         assert not scope.cancelled_caught
+    assert len(entered) == 128
     token.clear()
     token.append(token)
     token.append(error)

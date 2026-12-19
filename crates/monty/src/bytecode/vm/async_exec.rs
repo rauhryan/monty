@@ -64,24 +64,27 @@ impl<'h> VM<'h> {
                 .expect("exec_get_awaitable called without a current task"),
         );
 
-        // Async group exit is a drain barrier, not a cancellable body wait.
-        let group_exit = matches!(awaitable, Value::Ref(id) if matches!(this.heap.get(*id),
-            HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.state != TaskGroupState::Active)));
-        // __aenter__ has already installed the scope and returns immediately.
-        // Its synthetic settled result must not inject between installation and
-        // the compiler's establishment of the async-with exit handler.
-        let group_entry = matches!(awaitable, Value::Ref(id) if matches!(this.heap.get(*id),
-            HeapData::ExternalFuture(f) if f.protected_group_entry));
-        if !group_exit
-            && !group_entry
-            && let Some(error) = this.anyio_checkpoint()
-        {
+        // Calling a coroutine pushes a frame on this task. Let it enter its
+        // try/finally before delivering guest cancellation at a checkpoint.
+        // Group entry installs an exit handler and group exit drains children.
+        let checkpoint = match awaitable {
+            Value::Ref(id) => match this.heap.get(*id) {
+                HeapData::Coroutine(_) => false,
+                HeapData::ExternalFuture(f) => {
+                    !f.protected_group_entry && f.task_group.as_ref().is_none_or(|g| g.state == TaskGroupState::Active)
+                }
+                _ => true,
+            },
+            _ => true,
+        };
+        if checkpoint && let Some(error) = this.anyio_checkpoint() {
             return Err(error);
         }
 
         match awaitable {
             Value::Ref(heap_id) => {
                 let heap_id = *heap_id;
+                let mut queue = None;
                 let poll = match this.heap.read(heap_id) {
                     HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
                     HeapReadOutput::GatherFuture(gather) => match this.await_gather_future(gather, awaiter) {
@@ -105,7 +108,9 @@ impl<'h> VM<'h> {
                         }
                     },
                     HeapReadOutput::ExternalFuture(fut) => {
-                        let is_sleep = fut.get(this.heap).is_sleep;
+                        let future = fut.get(this.heap);
+                        let is_sleep = future.is_sleep;
+                        queue = future.queue_op.as_ref().and_then(|op| op.queue);
                         match this.await_external_future(&fut, awaiter)? {
                             Poll::Ready(value) if is_sleep => {
                                 this.push(value);
@@ -135,7 +140,10 @@ impl<'h> VM<'h> {
                         let task_id = this.scheduler.current_task_id().expect("awaiting task");
                         this.scheduler.get_task_mut(task_id).native_protected = protected;
                         this.scheduler.block_current_on(heap_id, this.heap);
-                        this.wake_queue_operation(heap_id);
+                        // Only a blocked task can receive a queue reservation.
+                        if let Some(queue) = queue {
+                            this.scheduler.pump_queue(queue, this.heap);
+                        }
                         this.switch_or_yield()
                     }
                 }
@@ -585,9 +593,16 @@ impl<'h> VM<'h> {
                 "TaskGroup is an async context manager, not an awaitable",
             ));
         }
-        if fut.get(this.heap).public_task.is_some() {
-            this.prepare_public_join(fut.id(), awaiter)?;
-            if matches!(fut.get(this.heap).state, ExternalFutureState::Pending { .. }) {
+        let future = fut.get(this.heap);
+        if let Some(public) = &future.public_task {
+            if matches!(awaiter, Awaiter::Task(task) if public.task == Some(*task)) {
+                return Err(SimpleException::new_msg(
+                    ExcType::RuntimeError,
+                    "Task cannot await on itself: pending Task",
+                )
+                .into());
+            }
+            if matches!(future.state, ExternalFutureState::Pending { .. }) {
                 let awaiter = awaiter_guard.into_inner();
                 fut.get_mut(self.heap)
                     .public_task
@@ -597,9 +612,13 @@ impl<'h> VM<'h> {
                     .push(awaiter);
                 return Ok(Poll::Pending);
             }
+        } else if future.queue.is_some() {
+            return Err(ExcType::type_error("queue tokens are not awaitable"));
+        } else if future.queue_op.is_some() {
+            this.prepare_queue_operation(fut.id(), awaiter)?;
+        } else if future.child.is_some() {
+            this.prepare_child_join(fut.id(), awaiter)?;
         }
-        this.prepare_queue_operation(fut.id(), awaiter)?;
-        this.prepare_child_join(fut.id(), awaiter)?;
         match &fut.get(this.heap).state {
             ExternalFutureState::Resolved(value) => {
                 let value = value.clone_with_heap(this);
@@ -830,7 +849,7 @@ impl<'h> VM<'h> {
         if let Some(label) = single_waitable_label(fs, this.heap) {
             return Err(ExcType::type_error(format!("expect a list of futures, not {label}")));
         }
-        if !fs.py_bool(this)? {
+        if !fs.py_bool_sync(this)? {
             return Err(ExcType::wait_empty_input());
         }
         let condition = parse_wait_condition(args.return_when.as_ref(), this)?;
@@ -2223,16 +2242,20 @@ impl<'h> VM<'h> {
         let HeapData::Exception(exc) = self.heap.get(*id) else {
             return None;
         };
-        Some(super::scheduler::InterruptedError::capture(&exc.simple))
+        Some(super::scheduler::InterruptedError::capture(
+            &exc.simple,
+            Some(*id),
+            self.heap,
+        ))
     }
 
-    pub(crate) fn native_interrupted_error(&self) -> Option<super::scheduler::InterruptedError> {
+    pub(crate) fn native_interrupted_error(&self) -> Option<&super::scheduler::InterruptedError> {
         self.scheduler
             .main_task()?
             .native_cancel
             .as_ref()?
             .interrupted_error
-            .clone()
+            .as_ref()
     }
 
     /// Interrupt active selection at its continuation; local catchers may recover.

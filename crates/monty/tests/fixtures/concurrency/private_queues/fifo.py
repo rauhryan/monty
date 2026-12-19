@@ -1,11 +1,7 @@
-from __monty_host__ import host_coroutines
+import asyncio
 import json
 
 TRACE = []
-
-
-def request(label):
-    return (yield exchange(label))
 
 
 async def producer(q, value):
@@ -20,18 +16,18 @@ async def parent():
     async with scope:
         a = scope.spawn(producer(q, 'A'))
         b = scope.spawn(producer(q, 'B'))
-        await request('full')
+        await exchange('full')
         values = [await asyncio._queue_get(q), await asyncio._queue_get(q), await asyncio._queue_get(q)]
         await a
         await b
     larger = asyncio._queue(3)
     for value in [1, 2, 3]:
         await asyncio._queue_put(larger, value)
-    await request('contents')
+    await exchange('contents')
     values.append(
         [await asyncio._queue_get(larger), await asyncio._queue_get(larger), await asyncio._queue_get(larger)]
     )
     return json.dumps({'values': values, 'puts': TRACE})
 
 
-parent()._native1()
+asyncio.run(parent())

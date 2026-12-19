@@ -64,6 +64,13 @@ impl ChildProc {
         Self::spawn_with(Stdio::inherit(), &[])
     }
 
+    /// Start a fresh session with a memory ceiling for allocation tests.
+    fn with_memory_limit(max_memory: u64) -> Self {
+        let mut child = Self::spawn();
+        child.create_repl_with(configure_with_max_memory(max_memory));
+        child
+    }
+
     /// Spawns a child that builds its type checker while idle (`--prewarm-type-checker`).
     fn spawn_warm() -> Self {
         Self::spawn_with(Stdio::inherit(), &["--prewarm-type-checker"])
@@ -1405,6 +1412,100 @@ fn copy_of_a_near_limit_dict_raises_rather_than_dying() {
     child.shutdown();
 }
 
+/// Check that a failed allocation leaves the same worker ready for another feed.
+#[track_caller]
+fn assert_memory_error(code: &str, max_memory: u64) {
+    let mut child = ChildProc::with_memory_limit(max_memory);
+    let (_, event) = child.feed(code);
+    assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
+    child.shutdown();
+}
+
+// Enough for one 16 MiB buffer or two 8 MiB buffers, but no extra copy.
+const BYTES_LIMIT: u64 = 24 * 1024 * 1024;
+
+/// A resource failure in __index__ must propagate through membership's buffer fallback.
+#[test]
+fn bytes_contains_propagates_memory_error() {
+    assert_memory_error(
+        "class Probe:\n    def __index__(self):\n        return len(bytes(8 * 1024 * 1024))\nProbe() in b'abc'",
+        4 * 1024 * 1024,
+    );
+}
+
+/// The sequence and joined result fit together, but a second array of item references does not.
+#[test]
+fn bytes_join_borrows_sequence_items() {
+    for parts in ["[b'x'] * 100_000", "(b'x',) * 100_000"] {
+        let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+        child.feed_complete(&format!("parts = {parts}"));
+        assert_eq!(child.feed_complete("len(b','.join(parts))"), MontyObject::int(199_999));
+        child.shutdown();
+    }
+}
+
+/// Joining a small result must not require retaining a value for every iterator item.
+#[test]
+fn bytes_join_streams_iterators() {
+    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+    let code = "from itertools import repeat\nlen(b''.join(repeat(b'x', 200_000)))";
+    assert_eq!(child.feed_complete(code), MontyObject::int(200_000));
+    child.shutdown();
+}
+
+#[test]
+fn bytes_decoding_respects_memory_limits() {
+    for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
+        assert_memory_error(&format!("a = bytes(16 * 1024 * 1024)\n{operation}"), BYTES_LIMIT);
+    }
+
+    // The source and initial reservation fit together. Substituting invalid units
+    // grows the result beyond the budget while the original buffer is still live.
+    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+    child.feed_complete("a = bytes(b'\\xff') * 1_200_000");
+    for code in [
+        "a.decode(errors='replace')",
+        "str(a, 'ascii', 'backslashreplace')",
+        "a.decode('utf-32-le', 'backslashreplace')",
+        "a = bytes(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')",
+    ] {
+        let (_, event) = child.feed(code);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
+    }
+    child.shutdown();
+}
+
+#[test]
+fn bytes_encoded_text_respects_memory_limits() {
+    for (encoding, source_mib) in [
+        ("utf-8", 16),
+        ("ascii", 16),
+        ("utf-16", 10),
+        ("utf-16-le", 10),
+        ("utf-16-be", 10),
+        ("utf-32", 6),
+        ("utf-32-le", 6),
+        ("utf-32-be", 6),
+    ] {
+        for operation in [format!("bytes(s, '{encoding}')"), format!("s.encode('{encoding}')")] {
+            assert_memory_error(
+                &format!("s = 'x' * ({source_mib} * 1024 * 1024)\n{operation}"),
+                BYTES_LIMIT,
+            );
+        }
+    }
+
+    // These characters use two bytes in UTF-16 and three in UTF-8; budget the exact output.
+    let mut child = ChildProc::with_memory_limit(BYTES_LIMIT);
+    assert_eq!(
+        child.feed_complete("s = '€' * (4 * 1024 * 1024)\nlen(bytes(s, 'utf-16'))"),
+        MontyObject::int(8 * 1024 * 1024 + 2),
+    );
+    child.shutdown();
+}
+
 /// Known large results are rejected against allocator usage before they can
 /// jump from below the soft limit past the hard ceiling. The reported figure is
 /// what each result really costs, so it pins down that the refusal accounted for
@@ -1549,12 +1650,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             16_049_472,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
-        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_721_959),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_601_093),
+        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_721_255),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_600_093),
         // A callable `re.sub` preflights its match objects and its copy of the subject together.
         (
             "import re\ns = 'a' * 1_500 + 'b' * 400_000\nre.sub('a', lambda m: '', s)",
-            1_418_000,
+            1_417_296,
         ),
         // A split's piece buffer is grown under the same checks as `re.split`'s.
         ("('ab,' * 100_000).split(',')", 1_396_408),
@@ -2796,6 +2897,20 @@ fn tomllib_documents_are_refused_before_the_hard_limit() {
         assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
         child.shutdown();
     }
+}
+
+/// A wide expression fits as source but its tokens and AST exceed the worker budget.
+#[test]
+fn literal_eval_refuses_wide_input_before_parsing() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    let setup = "from ast import literal_eval\nsource = '[' + '0,' * 500_000 + ']'\nlen(source)";
+    assert_eq!(child.feed_complete(setup), MontyObject::int(1_000_002));
+
+    let (_, event) = child.feed("literal_eval(source)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("literal_eval('[1, 2]')[1]"), MontyObject::int(2));
+    child.shutdown();
 }
 
 /// A document of many keys or tables fits under these soft limits until one
@@ -4483,7 +4598,7 @@ fn protocol_native_cancel_subprocess_preserves_presence() {
         child.send(pb::client_request::Kind::Configure(configure()));
         assert!(matches!(child.recv(), pb::worker_event::Kind::Ok(_)));
         let (_, event) = child.feed_with(
-            "from __monty_host__ import host_coroutines\nimport asyncio\ndef body():\n    try:\n        return (yield f())\n    except Exception:\n        return 'wrong handler'\n    except asyncio.CancelledError as error:\n        return str(error)\nbody()._native1()",
+            "import asyncio\nasync def body():\n    try:\n        return await f()\n    except Exception:\n        return 'wrong handler'\n    except asyncio.CancelledError as error:\n        return str(error)\nasyncio.run(body())",
             NamedValues::from(vec![("f".to_owned(), MontyObject::function("f".to_owned(), None))]),
         );
         let pb::worker_event::Kind::FunctionCall(call) = event else {

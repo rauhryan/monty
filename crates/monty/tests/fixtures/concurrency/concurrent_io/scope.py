@@ -1,4 +1,3 @@
-from __monty_host__ import host_coroutines
 import asyncio
 
 
@@ -12,7 +11,7 @@ class Scope:
         return self
 
     def spawn(self, continuation):
-        return asyncio._spawn(child(continuation))
+        return asyncio._spawn(continuation)
 
     def cancel(self, handle):
         asyncio._cancel(handle)

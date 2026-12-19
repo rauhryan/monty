@@ -8,6 +8,7 @@
 use std::{collections::VecDeque, mem};
 
 use ahash::{AHashMap, AHashSet};
+use monty_types::ExcType;
 use smallvec::{SmallVec, smallvec};
 
 use super::{FrameNamespace, FrameResult, exceptions::CaughtException};
@@ -112,8 +113,9 @@ pub(crate) struct Task {
     /// Root normal-return shutdown barrier; separate from physical disposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_shutdown: Option<HeapId>,
+    /// Only a failing run with children to drain retains its error here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_shutdown_error: Option<RunError>,
+    pub root_shutdown_error: Option<Box<RunError>>,
     /// Exact frame installed by the public run call, independent of sync wrappers.
     /// Older producers did not record a run boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,7 +142,7 @@ pub(crate) struct Task {
     state: TaskState,
     /// First cancellation cause, independent of guest exceptions and physical disposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub native_cancel: Option<NativeCancellation>,
+    pub native_cancel: Option<Box<NativeCancellation>>,
     /// Lexical cleanup owns the suspended wait; persisted, never guessed from names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_protected: bool,
@@ -178,31 +180,103 @@ pub(crate) struct NativeCancellation {
     pub interrupted_error: Option<InterruptedError>,
 }
 
-/// Bounded borrowed-metadata projection, independent of the exception args graph.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct InterruptedError {
-    pub exc_type: monty_types::ExcType,
+/// The root and the linked messages each have a separate byte budget.
+const INTERRUPTED_MESSAGE_BYTES: usize = 4096;
+const MAX_INTERRUPTED_LINKS: usize = 4;
+
+/// How Python links this exception to the preceding one.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum InterruptedChainRelation {
+    Cause,
+    Context,
+}
+
+impl InterruptedChainRelation {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Cause => "cause",
+            Self::Context => "context",
+        }
+    }
+}
+
+/// A visible cause or context. No references into the guest heap survive delivery.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InterruptedErrorLink {
+    pub relation: InterruptedChainRelation,
+    pub exc_type: ExcType,
     pub message: Option<String>,
     pub message_truncated: bool,
 }
 
+/// Metadata frozen when cancellation displaces an exception.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InterruptedError {
+    pub exc_type: ExcType,
+    pub message: Option<String>,
+    pub message_truncated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<InterruptedErrorLink>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chain_truncated: bool,
+}
+
 impl InterruptedError {
-    pub(crate) fn capture(exc: &SimpleException) -> Self {
-        let message = exc.arg().map(String::as_str);
-        let message_truncated = message.is_some_and(|s| s.len() > 4096);
-        let message = message.map(|s| {
-            let mut end = s.len().min(4096);
-            while !s.is_char_boundary(end) {
-                end -= 1;
-            }
-            s[..end].to_owned()
-        });
-        Self {
-            exc_type: exc.exc_type(),
+    /// Read the chain while the propagating exception is still alive. The root message
+    /// comes from the original error even when no heap object is available.
+    pub(crate) fn capture(root: &SimpleException, object_id: Option<HeapId>, heap: &Heap) -> Self {
+        let (message, message_truncated) = bounded_message(root, INTERRUPTED_MESSAGE_BYTES);
+        let mut summary = Self {
+            exc_type: root.exc_type(),
             message,
             message_truncated,
+            chain: Vec::new(),
+            chain_truncated: false,
+        };
+        let Some(id) = object_id else { return summary };
+        let HeapData::Exception(root_object) = heap.get(id) else {
+            return summary;
+        };
+        let mut current = root_object;
+        let mut seen: SmallVec<[HeapId; MAX_INTERRUPTED_LINKS + 1]> = smallvec![id];
+        let mut remaining = INTERRUPTED_MESSAGE_BYTES;
+        loop {
+            let (relation, next_id) = if let Some(cause) = current.cause() {
+                (InterruptedChainRelation::Cause, cause)
+            } else if !current.suppress_context()
+                && let Some(context) = current.context()
+            {
+                (InterruptedChainRelation::Context, context)
+            } else {
+                break;
+            };
+            if summary.chain.len() == MAX_INTERRUPTED_LINKS || seen.contains(&next_id) {
+                summary.chain_truncated = true;
+                break;
+            }
+            let HeapData::Exception(next) = heap.get(next_id) else {
+                break;
+            };
+            let (message, message_truncated) = bounded_message(&next.simple, remaining);
+            remaining -= message.as_ref().map_or(0, String::len);
+            summary.chain.push(InterruptedErrorLink {
+                relation,
+                exc_type: next.simple.exc_type(),
+                message,
+                message_truncated,
+            });
+            seen.push(next_id);
+            current = next;
         }
+        summary
     }
+}
+
+/// Copy only the stored string, without formatting guest arguments.
+fn bounded_message(exc: &SimpleException, budget: usize) -> (Option<String>, bool) {
+    let Some(message) = exc.arg() else { return (None, false) };
+    let end = message.floor_char_boundary(budget);
+    (Some(message[..end].to_owned()), end < message.len())
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for Task {
@@ -223,7 +297,9 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
         self.child_cancel_signal.take().drop_with(heap);
         self.gather_errors.drain(..).drop_with(heap);
         self.state.drop_with(heap);
-        self.root_shutdown_error.take().drop_with(heap);
+        if let Some(error) = self.root_shutdown_error.take() {
+            (*error).drop_with(heap);
+        }
         for id in self
             .children
             .drain(..)

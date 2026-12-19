@@ -180,10 +180,10 @@ pub(super) fn field(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // would hit them.
     let [init, repr, hash, compare, metadata, kw_only, doc] = flags;
     let unimplemented = [
-        ("init", !init.py_bool(vm)?),
-        ("repr", !repr.py_bool(vm)?),
+        ("init", !init.py_bool_sync(vm)?),
+        ("repr", !repr.py_bool_sync(vm)?),
         ("hash", !matches!(hash, Value::None)),
-        ("compare", !compare.py_bool(vm)?),
+        ("compare", !compare.py_bool_sync(vm)?),
         ("metadata", !matches!(metadata, Value::None)),
         ("kw_only", !is_missing(kw_only)),
         ("doc", !matches!(doc, Value::None)),
@@ -271,8 +271,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
         Ok(None)
     }
 
-    fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        Ok(Some(identity_hash(self.id())))
+    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
 
     /// CPython's `Field.__repr__`, attribute for attribute. `type` is annotation

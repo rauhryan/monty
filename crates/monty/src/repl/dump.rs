@@ -196,3 +196,50 @@ impl From<DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, S
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use monty_types::{CompileOptions, PrintWriter, ResourceTracker};
+
+    use super::MontyRepl;
+    use crate::hash::HashWidth;
+
+    /// Older dumps have no width field. A saved identity key gives the encoding
+    /// for the whole heap, including keys that depend on several other hashes.
+    #[test]
+    fn stored_hashes_survive_legacy_load_and_redump() {
+        for width in [HashWidth::Portable, HashWidth::Legacy32] {
+            let mut repl = MontyRepl::new("keys.py", ResourceTracker::default(), CompileOptions::default());
+            assert_eq!(repl.heap.hash_width, HashWidth::Portable);
+            repl.heap.heap.hash_width = width;
+            repl.feed_run(
+                "key = object()\nkeys = [key, (key, 'tag'), frozenset([key]), b'ok', 2**100]\n\
+                 d = {k: hash(k) for k in keys}\ns = set(keys)",
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+            let mut state = serde_json::to_value(&repl).unwrap();
+            state["heap"].as_object_mut().unwrap().remove("hash_width").unwrap();
+            for _ in 0..2 {
+                let mut restored: MontyRepl = serde_json::from_value(state).unwrap();
+                assert_eq!(restored.heap.hash_width, width);
+                // Miri perturbs floating-point powers. Multiply two exact factors so
+                // the float lookup key equals the stored integer 2**100.
+                restored
+                    .feed_run(
+                        concat!(
+                            "factor = float(2**50)\n",
+                            "for k in [key, (key, 'tag'), frozenset([key]), bytes([111, 107]), factor * factor]:\n",
+                            "    assert d[k] == hash(k) and k in s",
+                        ),
+                        vec![],
+                        PrintWriter::Disabled,
+                    )
+                    .unwrap();
+                state = serde_json::to_value(&restored).unwrap();
+                assert!(state["heap"].get("hash_width").is_some());
+            }
+        }
+    }
+}

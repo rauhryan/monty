@@ -293,6 +293,49 @@ asyncio.run(main())
     check_scope_checkpoints(progress, 1);
 }
 
+/// A queue operation can only deliver once. An owned child caches its
+/// outcome for the owner, but joining it discharges the scope's error once.
+#[test]
+fn restored_queue_and_child_awaitables_keep_distinct_delivery_rules() {
+    let progress = start_external(
+        r"
+import asyncio
+
+async def fail():
+    raise ValueError('child')
+
+async def main():
+    q = asyncio._queue(1)
+    await asyncio._queue_put(q, 'first')
+    get = asyncio._queue_get(q)
+    assert await get == 'first'
+    await asyncio._queue_put(q, 'second')
+    asyncio._scope()
+    child = asyncio._spawn(fail())
+    await exchange('park')
+    try:
+        await get
+    except ValueError as exc:
+        assert str(exc) == 'queue operations may only be awaited once'
+    else:
+        assert False
+    assert await asyncio._queue_get(q) == 'second'
+    for _ in range(2):
+        try:
+            await child
+        except ValueError as exc:
+            assert str(exc) == 'child'
+        else:
+            assert False
+    assert await asyncio._drain() == []
+    return True
+
+asyncio.run(main())
+",
+    );
+    check_scope_checkpoints(progress, 1);
+}
+
 /// A queued cycle keeps the same queue, group and scope identities across a checkpoint.
 #[test]
 fn restored_queue_preserves_active_group_and_scope_aliases() {
@@ -465,6 +508,17 @@ async def main():
         with anyio.CancelScope(shield=True) as scope:
             checkpoint()
             assert scope.shield
+            for method, owner in [(cancel, task), (detach, observer)]:
+                assert method.__name__ == 'cancel'
+                assert method.__qualname__ == 'Task.cancel'
+                assert method == owner.cancel
+                assert method == asyncio.Task.cancel.__get__(owner)
+                try:
+                    method(1, 2)
+                except TypeError:
+                    pass
+                else:
+                    assert False
             assert detach(msg='stop observing')
             try:
                 await observer
@@ -500,4 +554,43 @@ asyncio.run(main())
             MontyObject::tuple([MontyObject::string("stop now".to_owned())])
         );
     }
+}
+
+/// A cancelled scope can still enter a directly awaited cleanup coroutine.
+/// Neither a scheduler wait nor a host call may pass its first checkpoint.
+#[test]
+fn cancelled_scope_enters_coroutine_before_checkpoint() {
+    let progress = start_external(
+        r"
+import asyncio
+import anyio
+
+async def immediate():
+    return 'entered'
+
+async def close(events, external):
+    events.append(await immediate())
+    try:
+        if external:
+            await exchange('must not start')
+        else:
+            await asyncio.sleep(0)
+        assert False
+    finally:
+        events.append('finally')
+
+async def main():
+    for external in [False, True]:
+        events = []
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            await close(events, external)
+        assert scope.cancelled_caught
+        assert events == ['entered', 'finally']
+    return True
+
+asyncio.run(main())
+",
+    );
+    assert_eq!(progress.into_complete().unwrap(), MontyObject::bool(true));
 }

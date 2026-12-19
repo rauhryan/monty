@@ -1,7 +1,7 @@
 //! Python-visible `asyncio.Task` construction and methods.
 //!
 //! [`create_task`] wraps a coroutine in a scheduler task or adopts a host
-//! `ExternalFuture`; [`task_call_method`] serves the non-suspending `Task`
+//! `ExternalFuture`; [`PyTaskImpl`] serves the non-suspending `Task`
 //! attributes. The rest of the `asyncio` surface lives in the parent module.
 
 use super::AsyncioFunctions;
@@ -13,6 +13,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
+    py_attrs::PyAttrs,
+    py_value::PyValue,
     types::PyTrait,
     value::Value,
 };
@@ -107,7 +109,7 @@ enum TaskStart {
 /// Methods that can run bytecode are not here: `Task` has none in the
 /// supported subset. `result` and `exception` clone the cached record, while
 /// pending access raises CPython's `InvalidStateError`.
-pub(crate) fn task_call_method<'h>(
+fn task_call_method<'h>(
     task: &HeapObjectRead<'h, TaskFuture>,
     method: AsyncioFunctions,
     args: ArgValues,
@@ -191,6 +193,75 @@ pub(crate) fn task_call_method<'h>(
         _ => unreachable!("expected a task method"),
     };
     Ok(CallResult::Value(value))
+}
+
+/// Native descriptors and saved module methods share both task layouts.
+/// Coroutine tasks store their state in a public external future. Adopted
+/// futures and failed starts use a dedicated task record.
+pub(super) fn call_task<'h>(
+    receiver: &PyValue<'h>,
+    method: AsyncioFunctions,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    match receiver {
+        PyValue::Task(task) => task_call_method(task, method, args, vm),
+        PyValue::ExternalFuture(future) if future.get(vm.heap).public_task.is_some() => {
+            vm.call_public_task(future.id(), method, args)
+        }
+        _ => {
+            args.drop_with(vm);
+            Err(ExcType::type_error("Task method requires a Task receiver"))
+        }
+    }
+}
+
+/// Task methods read the current state even when bound before the task finishes.
+pub(crate) struct PyTaskImpl;
+
+#[monty_macros::pyattrs]
+impl<'heap> PyAttrs<'heap> for PyTaskImpl {
+    type Receiver = PyValue<'heap>;
+
+    #[pymethod(Done)]
+    fn done<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskDone, args, vm)
+    }
+
+    #[pymethod(Cancelled)]
+    fn cancelled<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskCancelled, args, vm)
+    }
+
+    #[pymethod(Cancel)]
+    fn cancel<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskCancel, args, vm)
+    }
+
+    #[pymethod(GetName)]
+    fn get_name<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskGetName, args, vm)
+    }
+
+    #[pymethod(SetName)]
+    fn set_name<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskSetName, args, vm)
+    }
+
+    #[pymethod(GetCoro)]
+    fn get_coro<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskGetCoro, args, vm)
+    }
+
+    #[pymethod(Result)]
+    fn result<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskResult, args, vm)
+    }
+
+    #[pymethod(Exception)]
+    fn exception<'h>(task: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        call_task(task, AsyncioFunctions::TaskException, args, vm)
+    }
 }
 
 /// Adopts a host future as the state source for a Python-visible task.

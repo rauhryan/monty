@@ -179,7 +179,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Id => id::builtin_id(vm, args),
             Self::Isinstance => isinstance::builtin_isinstance(vm, args),
             Self::Issubclass => issubclass::builtin_issubclass(vm, args),
-            Self::Len => len::builtin_len(vm, args),
+            Self::Len => return len::builtin_len(vm, args),
             Self::Map => return map::builtin_map(vm, args),
             Self::Max => return min_max::builtin_max(vm, args),
             Self::Min => return min_max::builtin_min(vm, args),

@@ -18,6 +18,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
 | `anyio`         | [anyio.md](anyio.md)                  |
+| `ast`           | [ast.md](ast.md)                      |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
@@ -175,8 +176,7 @@ raises `ModuleNotFoundError` without consulting the host.
     `ValueError: __length_hint__() should return >= 0` (CPython: `Hint.__length_hint__() must return a non-negative int`).
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
-- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+- `operator.iadd()` does not call a user-defined `__iadd__`, just like `+=` (see [classes.md](classes.md)).
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:
@@ -200,8 +200,9 @@ and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
 `difflib` is patched because Monty has no `_colorize` module and no lazy imports.
 
-- `SequenceMatcher[str]` raises `TypeError: type 'SequenceMatcher' is not subscriptable`, since Monty does not look up
-    `__class_getitem__` on a class (see [typing.md](typing.md)); the type checker still accepts it.
+- The type checker accepts `SequenceMatcher[str]`, but it raises `TypeError` at runtime.
+    Its `__class_getitem__` calls [`types.GenericAlias`](typing.md#runtime-generic-aliases) directly, which Monty does not
+    support.
 - `unified_diff(..., color=True)` never adds colour codes, even where CPython would (for example with `FORCE_COLOR`
     set).
 - `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the

@@ -8,8 +8,8 @@ from pathlib import Path
 
 def main():
     """Execute the same ordinary Python definitions with a CPython host-call stand-in."""
-    if sys.version_info[:2] != (3, 14):
-        raise RuntimeError('the oracle requires CPython 3.14')
+    if sys.version_info[:2] not in ((3, 14), (3, 15)):
+        raise RuntimeError('the oracle requires CPython 3.14 or 3.15')
     source_path = Path(sys.argv[1])
     labels = []
 

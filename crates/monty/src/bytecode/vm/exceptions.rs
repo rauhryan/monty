@@ -339,45 +339,40 @@ impl VM<'_> {
         }
     }
 
-    /// Runs fused bare `assert test`.
-    ///
-    /// Truthy values pass; falsy values raise with their repr, except literal
-    /// `False` has no detail because `assert False` adds no information.
-    pub(super) fn assert_test(&mut self) -> Result<(), RunError> {
-        let this = self;
-        let test = this.pop();
-        defer_drop!(test, this);
-        if test.py_bool(this)? {
+    /// Consumes a completed truth test and its retained assertion operands.
+    /// Formatting happens only on failure, after any suspension in the test.
+    pub(super) fn assert_test(&mut self, cmp_op: Option<CmpOperator>) -> Result<(), RunError> {
+        let passed = self.pop_bool();
+        self.finish_assert(cmp_op, passed)
+    }
+
+    /// Drops assertion operands, formatting them first only on failure.
+    fn finish_assert(&mut self, cmp_op: Option<CmpOperator>, passed: bool) -> RunResult<()> {
+        if passed {
+            self.pop().drop_with(self);
+            if cmp_op.is_some() {
+                self.pop().drop_with(self);
+            }
             Ok(())
-        } else if matches!(test, Value::Bool(false)) {
-            Err(this.assertion_error(None))
         } else {
-            let detail = assert_operand_repr(test, this).map(Some);
-            Err(this.assert_failure(detail))
+            let detail = self.assert_detail(cmp_op);
+            Err(self.assert_failure(detail))
         }
     }
 
-    /// Runs fused bare `assert lhs OP rhs`.
-    ///
-    /// Shares [`cmp_values`](VM::cmp_values) with the `Compare*` opcodes, so
-    /// the comparison (and any `TypeError` it raises) behaves identically to
-    /// the unfused form; only a `false` result diverges, raising with both
-    /// operand reprs.
-    pub(super) fn assert_cmp(&mut self, op: CmpOperator) -> Result<(), RunError> {
-        let this = self;
-        let rhs = this.pop();
-        defer_drop!(rhs, this);
-        let lhs = this.pop();
-        defer_drop!(lhs, this);
-        if this.cmp_values(op, lhs, rhs)? {
-            Ok(())
+    /// Runs an assertion saved before bytecode separated evaluation from failure formatting.
+    pub(super) fn assert_legacy(&mut self, cmp_op: Option<CmpOperator>) -> RunResult<()> {
+        let passed = if let Some(op) = cmp_op {
+            let this = &mut *self;
+            let rhs = this.peek().clone_with_heap(this.heap);
+            let lhs = this.stack[this.stack.len() - 2].clone_with_heap(this.heap);
+            defer_drop!(rhs, this);
+            defer_drop!(lhs, this);
+            this.cmp_values(op, lhs, rhs)?
         } else {
-            let detail = assert_operand_repr(lhs, this).and_then(|lhs_repr| {
-                let rhs_repr = assert_operand_repr(rhs, this)?;
-                Ok(Some(format!("{lhs_repr} {op} {rhs_repr}")))
-            });
-            Err(this.assert_failure(detail))
-        }
+            self.peek_truth_sync()?
+        };
+        self.finish_assert(cmp_op, passed)
     }
 
     /// Converts best-effort detail into an `AssertionError` message.
@@ -584,7 +579,7 @@ impl VM<'_> {
                 let RunError::Exc(exc) = &error else {
                     unreachable!("catchable error");
                 };
-                let diagnostic = super::scheduler::InterruptedError::capture(&exc.exc);
+                let diagnostic = super::scheduler::InterruptedError::capture(&exc.exc, exc_value.ref_id(), this.heap);
                 let signal = this.native_delivery(Some(diagnostic));
                 // Cancellation deferred by a public Task's authored cleanup
                 // cannot replace that cleanup's actual failure. Consume the

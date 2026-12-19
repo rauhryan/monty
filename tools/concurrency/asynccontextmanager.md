@@ -5,7 +5,7 @@ It specifies ordinary `@contextlib.asynccontextmanager` backed by the existing s
 The gate covers the bounded adapter described in [contextlib limitations](../../docs/limitations/contextlib.md).
 Unsupported syntax, ignored tests and missing APIs fail the gate.
 
-Run the CPython 3.14 oracle without building Monty:
+Run the oracle on CPython 3.14 or 3.15 without building Monty.
 
 ```sh
 .venv/bin/python tools/concurrency/run.py oracle --suite asynccontextmanager \
