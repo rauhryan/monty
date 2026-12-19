@@ -224,11 +224,19 @@ mod tests {
             for _ in 0..2 {
                 let mut restored: MontyRepl = serde_json::from_value(state).unwrap();
                 assert_eq!(restored.heap.hash_width, width);
-                restored.feed_run(
-                    "for k in [key, (key, 'tag'), frozenset([key]), bytes([111, 107]), 2.0**100]:\n    assert d[k] == hash(k) and k in s",
-                    vec![],
-                    PrintWriter::Disabled,
-                ).unwrap();
+                // Miri perturbs floating-point powers. Multiply two exact factors so
+                // the float lookup key equals the stored integer 2**100.
+                restored
+                    .feed_run(
+                        concat!(
+                            "factor = float(2**50)\n",
+                            "for k in [key, (key, 'tag'), frozenset([key]), bytes([111, 107]), factor * factor]:\n",
+                            "    assert d[k] == hash(k) and k in s",
+                        ),
+                        vec![],
+                        PrintWriter::Disabled,
+                    )
+                    .unwrap();
                 state = serde_json::to_value(&restored).unwrap();
                 assert!(state["heap"].get("hash_width").is_some());
             }
