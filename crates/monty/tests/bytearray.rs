@@ -1,5 +1,5 @@
 use monty::{Dump, MontyRepl, MontyRun, Session, SessionRef, dump};
-use monty_types::{CompileOptions, PrintWriter, ResourceTracker};
+use monty_types::{CompileOptions, MontyObject, PrintWriter, ResourceTracker};
 
 #[test]
 fn bytearray_snapshot_retains_aliases_and_iterator_position() {
@@ -73,4 +73,27 @@ for method in ['find', 'rfind', 'count', 'index', 'rindex']:
 ";
     let mut runner = MontyRun::new(source.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     runner.run_no_limits(vec![]).unwrap();
+}
+
+/// A host call sees immutable bytes, even when the guest keeps mutating the source.
+#[test]
+fn bytearray_host_argument_is_an_independent_copy() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let call = repl
+        .feed_start(
+            "buf = bytearray(b'abc')\ncapture(buf)\nbuf[0] = 90\nbuf",
+            vec![("capture".into(), MontyObject::function("capture", None))],
+            PrintWriter::Disabled,
+        )
+        .unwrap()
+        .into_function_call()
+        .unwrap();
+    let saved = call.args.args().next().unwrap().to_owned();
+    let (_, result) = call
+        .resume(MontyObject::none(), PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(saved, MontyObject::bytes(b"abc".as_slice()));
+    assert_eq!(result, MontyObject::bytes(b"Zbc".as_slice()));
 }
