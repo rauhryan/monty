@@ -71,6 +71,9 @@ export class WorkerTransport {
   private pendingCallId = 0
   private pendingFunctionName = ''
 
+  /** Worker admission checks the cancellation contract before the first turn. */
+  readonly supportsHostCancellation = true
+
   /** No OS process backs a wasm worker. */
   readonly workerPid: number | null = null
 
@@ -280,7 +283,7 @@ export class WorkerTransport {
 
   /** Delivers settled external futures to the suspended worker, their
    *  values sharing one arena. */
-  resolveFutures(results: NativeFutureResult[], onPrint: OnPrint): Promise<NativeTurn> {
+  resolveFutures(results: NativeFutureResult[], onPrint: OnPrint, nativeCancel?: string): Promise<NativeTurn> {
     const encoder = new ArenaEncoder()
     const settled = results.map((result) => ({
       callId: result.callId,
@@ -288,7 +291,10 @@ export class WorkerTransport {
         ? ({ tag: 'return-value', val: encoder.push(result.value) } as CallResult)
         : errorResult(result.excType ?? 'RuntimeError', result.message ?? ''),
     }))
-    return this.turn({ tag: 'resume-futures', val: { results: settled, values: encoder.finish() } }, onPrint)
+    return this.turn(
+      { tag: 'resume-futures', val: { nativeCancel, results: settled, values: encoder.finish() } },
+      onPrint,
+    )
   }
 
   /** Dumps the current session into opaque bytes, or resolves to the failure
