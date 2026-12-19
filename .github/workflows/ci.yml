@@ -16,6 +16,11 @@ on:
 
 permissions: {}
 
+# Superseded PR revisions can otherwise occupy runners long after a fix is pushed.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   COLUMNS: 150
   UV_FROZEN: '1'
