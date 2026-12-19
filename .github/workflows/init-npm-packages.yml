@@ -14,6 +14,7 @@ permissions: {}
 
 jobs:
   init-packages:
+    if: github.repository == 'pydantic/monty'
     name: Initialize missing platform packages
     runs-on: ubuntu-latest
     steps:

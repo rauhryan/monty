@@ -33,6 +33,15 @@ snapshots, input/artifact hashes and build receipts are saved under the output.
 Generator loop, close and composition cases also capture active host-call frames before acknowledgement.
 A source/artifact change requires a new build, not repinning an old association.
 
+CI also runs both suites against the native transport and the Wasm package built from the same commit.
+Each runtime produces snapshots, then both runtimes resume each snapshot with the same host reply.
+The two results must agree and match uninterrupted execution.
+To repeat this check with existing artifacts, use CPython 3.14 or 3.15 for the context manager oracle.
+
+```sh
+python3 tools/concurrency/run.py cross-replay --native target/debug/examples/concurrency_transport
+```
+
 Build and replay can also be separate:
 
 ```sh

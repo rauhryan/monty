@@ -1,8 +1,7 @@
 name: branch diff
 
 on:
-  # `pull_request` tokens are read-only on PRs from forks, so commenting needs the base repo's context
-  pull_request_target: {} # zizmor: ignore[dangerous-triggers] -- PR code is never checked out or run: its commits are fetched as git objects and only read with `git log` / `git diff --numstat` by the base branch's script
+  pull_request: {}
 
 permissions: {}
 
@@ -12,14 +11,12 @@ concurrency:
 
 jobs:
   branch-diff:
-    name: Comment branch diff
+    name: Summarize branch diff
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
 
     steps:
-      # checks out the base branch, so the script that runs is the trusted one
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
@@ -33,16 +30,11 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Fetch PR commits
-        run: git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pull/head"
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-
-      # fails naming any tracked file on the base branch that no rule classifies
       - name: Check every file is classified
         run: uv run scripts/branch_diff.py --check
 
-      - name: Post branch diff
-        run: uv run scripts/branch_diff.py --head refs/remotes/pull/head
+      - name: Write branch diff to the job summary
+        run: uv run scripts/branch_diff.py --head "$HEAD_SHA" "$BASE_SHA"
         env:
-          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
