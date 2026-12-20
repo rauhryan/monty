@@ -285,6 +285,13 @@ def main():
         'typed_ordinary_resource': 'from anyio import aclose_forcefully',
         'absolute_resource': 'from anyio._core._resources import aclose_forcefully',
         'package': 'import upstream\nupstream.get_all_backends()',
+        'typed_package_valid': """from upstream import aclose_forcefully
+from upstream.abc import AsyncResource
+async def close(resource: AsyncResource) -> None:
+    await aclose_forcefully(resource)""",
+        'typed_package_invalid': """from upstream import aclose_forcefully
+async def close() -> None:
+    await aclose_forcefully(1)""",
         'abc_import': 'from abc import abstractmethod',
         'threading_import': 'import threading',
         'collections_import': 'from collections.abc import Coroutine',
@@ -352,6 +359,27 @@ asyncio.run(missing())""",
                     'main.py:4:29: error[invalid-argument-type] Argument to function `aclose_forcefully` '
                     'is incorrect: Expected `AsyncResource`, found `Literal[1]`'
                 ]
+            elif name in ('typed_package_valid', 'typed_package_invalid'):
+                # The valid caller reaches the initializer. A bad argument must fail before execution.
+                reads = result['reads']
+                if name == 'typed_package_valid':
+                    result['expected_error'] = ABC_ERROR
+                    passed = result.get('error') == ABC_ERROR and reads[-len(PACKAGE_READS) :] == PACKAGE_READS
+                    reads = reads[: -len(PACKAGE_READS)]
+                else:
+                    passed = result.get('diagnostics', '').splitlines() == [
+                        'main.py:3:29: error[invalid-argument-type] Argument to function `aclose_forcefully` '
+                        'is incorrect: Expected `AsyncResource`, found `Literal[1]`'
+                    ]
+                passed = (
+                    passed
+                    and len(reads) == len(set(reads))
+                    and {
+                        '/upstream/__init__.py',
+                        '/upstream/_core/_resources.py',
+                        '/upstream/abc/_resources.py',
+                    }.issubset(reads)
+                )
             elif name == 'typed_ordinary_resource':
                 passed = (
                     result.get('diagnostics', '').splitlines()

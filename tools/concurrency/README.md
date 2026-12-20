@@ -161,6 +161,9 @@ Use `--backend native|wasm` to select a worker or `--case isolated|package|resou
 - Ordinary `import anyio` supplies `CancelScope` from Monty's subset without requesting any files.
     The diagnostic alias serves `/upstream/__init__.py`, `/upstream/_core/__init__.py` and `/upstream/_core/_contextmanagers.py` before `from abc import abstractmethod` fails.
     The report distinguishes attempted lookups (`attempts`) from files actually served (`reads`).
+    The checker follows the initializer's re-exports to the installed `aclose_forcefully` and `AsyncResource` definitions.
+    A caller passing an integer fails before execution with `invalid-argument-type`.
+    A caller passing an `AsyncResource` passes type checking, then stops at the same missing `abc` import as the unchecked caller.
     Relative imports follow the alias but absolute `anyio` imports can still reach the supplied subset, so even a successful aliased import cannot establish full package compatibility.
 - Standalone probes of the pinned event loop, tasks and asyncio backend sources first encounter `threading`, `collections.abc` and unsupported `async for`, respectively.
     Short cases reproduce each failure independently.

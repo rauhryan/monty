@@ -194,6 +194,9 @@ Remote checkouts are single-use, so the setting does not apply.
 An import-stubs reply has a separate 64 MiB estimated storage budget for module names, source text and generated paths.
 Shared text and duplicate entries count separately; `None` entries are free.
 A type-checked feed can discover up to 128 module candidates and read up to 16 MiB of `.pyi` and `.py` source.
+In `from helpers import name`, `name` counts as a possible submodule only when `helpers` resolves to a package.
+Pending names have a separate 512 KiB budget.
+Each costs 24 bytes plus the UTF-8 length of the dotted name until the checker resolves or skips it.
 Requests for those files count toward `max_suspensions`.
 
 ## What is not covered
