@@ -1,0 +1,16 @@
+[
+  "child",
+  "drained",
+  "group closed",
+  { "cpython": "grandchild", "monty": "TaskGroup admission is closed or foreign" },
+  "nested drained",
+  { "cpython": "ExceptionGroup", "monty": "RuntimeError" },
+  "active scope rejected",
+  { "cpython": "scope reused", "monty": "scope closed" },
+  "shielded",
+  "caught",
+  "suppressed",
+  "own cancellation",
+  "handled",
+  "after"
+]

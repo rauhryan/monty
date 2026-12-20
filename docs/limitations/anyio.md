@@ -7,7 +7,8 @@ The type checker includes stubs for this subset.
 ## Task-group restrictions
 
 Only the task that entered the group can call `start_soon`.
-Unlike upstream AnyIO, child tasks cannot add work to the group.
+If a child tries to add work to its own group, Monty raises `RuntimeError: TaskGroup admission is closed or foreign`.
+AnyIO 4.14.2 on asyncio lets the child start another child.
 The group can be entered only once.
 `start_soon` requires a callable producing a new ordinary coroutine, accepts positional arguments and returns None.
 The `name` keyword, `start`, `task_status`, backend selection and the `anyio.abc` classes are absent.
@@ -27,9 +28,10 @@ Deadlines and writable shield attributes are unsupported.
 A scope belongs to the task/run that constructs it; another task cannot enter or exit it.
 Cancellation requests from another task in the same active run are permitted; requests outside that run are rejected.
 Scopes are single-use and must exit in lexical LIFO order.
-Unlike this subset, upstream AnyIO 4.11 permits reuse after a completed block.
+AnyIO 4.14.2 on asyncio rejects entering an active scope twice but permits reuse after a completed block.
 Cancelling before entry or after exit is permitted; repeated cancellation is idempotent.
-Scope flags describe its own cancellation request and actual own-signal suppression.
+`cancel_called` records a request to cancel that scope.
+`cancelled_caught` becomes true when the scope suppresses its own cancellation on exit.
 A caught cancellation followed by normal scope exit does not set `cancelled_caught`.
 Ordinary errors, even identically worded errors, are not suppressed.
 
@@ -50,6 +52,11 @@ Scopes suppress only their own cancellation signal identity, not arbitrary user-
 Shields do not mask the initial native host cancellation delivery, clear host cancellation, reopen host-cancelled
 admission, or advance execution without host input. Native automatic cleanup protection still applies to host cancellation.
 Physical disposal abandons execution without running authored cleanup.
+
+For example, suppose the body awaits a host call and its `finally` awaits another call inside a shield.
+If another task cancels the body's scope, the host can reply to the cleanup call and the scope can suppress its own cancellation.
+If the host terminates execution at the same wait, the host still needs to answer the cleanup call.
+Even if the guest catches that cancellation and returns a value, the terminal status is `cancelled` with the first host reason.
 
 Other AnyIO APIs, including deadlines, `fail_after`, `move_on_after`, sleeps, streams, synchronization, threads and
 backend modules, are absent.
