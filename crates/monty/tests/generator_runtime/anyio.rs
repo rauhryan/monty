@@ -56,7 +56,7 @@ None
 
 /// Saved start_soon methods, cyclic coroutine arguments and group outcomes
 /// survive genuine snapshots and release their roots before interpreter teardown.
-/// The synchronous admission frame has already returned at these cuts.
+/// The first cut keeps the frozen caller live inside a synchronous factory.
 #[test]
 fn native_async_anyio_snapshot_ownership() {
     let mut repl = new_repl();
@@ -67,12 +67,16 @@ import anyio
 async def child(token):
     assert token[0] is token
     await exchange('child')
+def factory(token):
+    token.append(exchange('factory'))
+    return child(token)
 async def main():
     token = []
     token.append(token)
     async with anyio.create_task_group() as group:
         start = group.start_soon
-        start(child, token)
+        start(factory, token)
+        assert token[1] == 'restored'
     await exchange('last')
 ",
         vec![("exchange".into(), MontyObject::function("exchange", None))],
@@ -88,7 +92,12 @@ async def main():
         cuts += 1;
         assert!(cuts < 8, "bounded AnyIO trace");
         let copy = restore_after_disposal(progress, "anyio.py", baseline, COLLECT, cuts);
-        progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
+        progress = if cuts == 1 {
+            let call = copy.into_function_call().unwrap();
+            assert_eq!(call.args.arg(0).unwrap().as_str(), Some("factory"));
+            call.resume(MontyObject::string("restored"), PrintWriter::Disabled)
+                .unwrap()
+        } else if matches!(copy, ReplProgress::FunctionCall(_)) {
             copy.into_function_call()
                 .unwrap()
                 .resume_pending(PrintWriter::Disabled)
@@ -106,6 +115,7 @@ async def main():
                 .unwrap()
         };
     }
+    assert_eq!(cuts, 5);
     let (mut repl, _) = progress.into_complete().unwrap();
     repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
     assert_eq!(repl.heap_entry_count(), baseline, "completed before teardown");

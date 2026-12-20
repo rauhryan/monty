@@ -905,6 +905,7 @@ fn concurrent_io_child_scope_ownership() {
     for fixture in [
         include_str!("../fixtures/concurrency/concurrent_io/children_drain.py"),
         include_str!("../fixtures/concurrency/concurrent_io/children_errors.py"),
+        include_str!("../fixtures/concurrency/concurrent_io/children_owner.py"),
         include_str!("../fixtures/concurrency/concurrent_io/children_cancel.py"),
         include_str!("../fixtures/concurrency/concurrent_io/host_cancel.py"),
         include_str!("../fixtures/concurrency/concurrent_io/deferred_cleanup.py"),
@@ -1005,6 +1006,87 @@ fn concurrent_io_child_scope_ownership() {
                 .unwrap();
             assert_eq!(completed.heap_entry_count(), baseline);
             repl = completed;
+        }
+    }
+}
+
+/// Abandon the child, callback captures and active exceptions at every external wait.
+#[test]
+fn authored_cleanup_live_ownership() {
+    use super::support::{COLLECT, restore_after_disposal};
+
+    let helper = include_str!("../fixtures/concurrency/authored_cleanup/cleanup.py");
+    let driver = include_str!("../fixtures/concurrency/authored_cleanup/driver.py")
+        .strip_suffix("asyncio.run(main())\n")
+        .unwrap()
+        .replace("from cleanup import Cleanup", "");
+    let mut repl = new_repl();
+    repl.feed_run(
+        &format!("{helper}\n{driver}"),
+        vec![("exchange".into(), MontyObject::function("exchange", None))],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let baseline = repl.heap_entry_count();
+    for mode in ["success", "failure", "cancel"] {
+        for restore in [false, true] {
+            let mut turn = repl.feed_start("asyncio.run(main())", vec![], PrintWriter::Disabled);
+            for label in [
+                "child",
+                "inner-success",
+                "inner-always",
+                "parent-work",
+                if mode == "failure" {
+                    "outer-failure"
+                } else {
+                    "outer-success"
+                },
+                "outer-always",
+            ] {
+                let call = turn.unwrap().into_function_call().unwrap();
+                assert_eq!(call.args.arg(0).unwrap().as_str(), Some(label));
+                let mut suspended = call.resume_pending(PrintWriter::Disabled).unwrap();
+                if restore {
+                    suspended = restore_after_disposal(suspended, "cleanup.py", baseline, COLLECT, label);
+                }
+                let pending = suspended.into_resolve_futures().unwrap();
+                let [id] = *pending.pending_call_ids() else {
+                    panic!("expected one pending {label}")
+                };
+                let cancel = match (mode, label) {
+                    ("cancel", "outer-success") => Some("FIRST".to_owned()),
+                    ("cancel", "outer-always") => Some("SECOND".to_owned()),
+                    _ => None,
+                };
+                let reply = if label == "child" { mode } else { "ok" };
+                turn = pending.resume_native(
+                    vec![(id, ExtFunctionResult::Return(MontyObject::string(reply)))],
+                    cancel,
+                    PrintWriter::Disabled,
+                );
+            }
+            repl = if mode == "failure" {
+                let failure = turn.unwrap_err();
+                assert_eq!(failure.error.exc_type(), monty_types::ExcType::ValueError);
+                assert_eq!(failure.error.message(), Some("body-original"));
+                failure.repl
+            } else {
+                let (repl, value) = turn.unwrap().into_complete().unwrap();
+                if mode == "cancel" {
+                    let fields = value.as_ref().pairs().unwrap();
+                    let field = |name| fields.iter().find(|(key, _)| key.as_str() == Some(name)).unwrap().1;
+                    assert_eq!(field("reason").as_str(), Some("FIRST"));
+                    assert_eq!(
+                        field("error").as_str().unwrap().lines().last(),
+                        Some("asyncio.CancelledError: FIRST")
+                    );
+                } else {
+                    assert_eq!(value, MontyObject::string("done"));
+                }
+                repl
+            };
+            repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
+            assert_eq!(repl.heap_entry_count(), baseline, "{mode}/restore={restore}");
         }
     }
 }

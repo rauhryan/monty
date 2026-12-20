@@ -143,31 +143,74 @@ It reuses this build/replay infrastructure without changing the existing public-
 
 `probe_anyio.py` compares installed AnyIO 4.14.2 with Monty using the public Node sessions.
 It requires Python 3.11+ with that release installed, Node 22.18+, the built `crates/monty-js` bindings and workers from the checkout under test.
-Set `MONTY_BIN` to the native `monty` worker.
-The Wasm session uses the generated component in `crates/monty-js/dist/worker/component`.
-A stale build there tests a different interpreter.
+Reuse the native executable and the generated Wasm component in `crates/monty-js/dist/worker/component` from the same revision.
+Run the check from the repository root.
 
 ```sh
-python3 tools/concurrency/probe_anyio.py --case isolated
-python3 tools/concurrency/probe_anyio.py --case package
+MONTY_BIN=/absolute/path/to/monty python3 tools/concurrency/probe_anyio.py
 ```
 
-Use `--backend native` or `--backend wasm` to select one worker.
-Omitting `--case` runs both checks.
-A mismatch exits 1.
+The probe verifies the installed distribution's Python source hash and compares all three CPython traces with fixed expectations.
+It runs the same cases sequentially on native and Wasm and exits 1 for a trace mismatch, a changed import result or an unexpectedly resolved blocker.
+For known blockers, `match: true` means the worker reproduced the exact `expected_error`.
+Use `--backend native|wasm` to select a worker or `--case isolated|package|resource` to select a group.
 
-- `isolated` runs the installed `aclose_forcefully`, `AsyncIOBackend.checkpoint` and `AsyncIOBackend.cancel_shielded_checkpoint` on CPython.
-    It extracts those definitions verbatim for Monty, supplying the built-in `CancelScope` and `asyncio.sleep`.
-    Run `--case checkpoint` for scheduling order or `--case close` for cancellation during resource cleanup.
-    In `--case managed`, a body raises `ValueError` and an `@asynccontextmanager` calls `aclose_forcefully` on exit.
-    Cleanup completes a shielded checkpoint before cancellation interrupts the next checkpoint.
-    The caller checks that it caught the original exception object and can still await another checkpoint.
-- `package` probes the full distribution and currently exits 1.
-    The host serves only the pinned Python files from memory, under both `/anyio` and `/upstream`.
-    The first import checks whether `anyio` reached the files.
-    The second bypasses the built-in name collision while preserving relative imports.
-    Absolute imports still use their original names, so this alias can diagnose the first blocker only.
-    The report also shows standalone core and backend failures and selected missing asyncio attributes.
+- The isolated cases extract the installed `aclose_forcefully`, `AsyncIOBackend.checkpoint` and `AsyncIOBackend.cancel_shielded_checkpoint` definitions verbatim for Monty.
+    Monty supplies `CancelScope` and `asyncio.sleep`.
+    The cases check cancellation during close, child scheduling order, and preservation of the original body exception through shielded cleanup and a subsequent checkpoint.
+- Ordinary `import anyio` supplies `CancelScope` from Monty's subset without requesting any files.
+    The diagnostic alias serves `/upstream/__init__.py`, `/upstream/_core/__init__.py` and `/upstream/_core/_contextmanagers.py` before `from abc import abstractmethod` fails.
+    The report distinguishes attempted lookups (`attempts`) from files actually served (`reads`).
+    Relative imports follow the alias but absolute `anyio` imports can still reach the supplied subset, so even a successful aliased import cannot establish full package compatibility.
+- Standalone probes of the pinned event loop, tasks and asyncio backend sources first encounter `threading`, `collections.abc` and unsupported `async for`, respectively.
+    Short cases reproduce each failure independently.
+    The runtime capability check also reports missing loop and task APIs, including `asyncio.get_running_loop` and `Task.add_done_callback`.
+
+### Complete resource module
+
+`--case resource` imports the complete installed `anyio/_core/_resources.py` as `resource_adapter._core._resources`.
+The adapter initializer re-exports `aclose_forcefully` using that absolute name.
+The module's own relative imports find an `AsyncResource` base with working async context entry and exit, and a `_tasks` module that re-exports Monty's built-in `anyio.CancelScope`.
+The base calls `aclose()` on exit and raises `NotImplementedError` if a subclass omits it.
+A separate case enters a subclass, checks the identity of the returned resource and observes its close on exit.
+The host serves five source files from memory.
+Each cleanup scenario checks the caller from its first import, verifies that the checker read all five files and checks the runtime read order.
+
+CPython calls `anyio.aclose_forcefully` from the installed package.
+Both workers call the same unmodified function from the adapter package.
+The caller records cleanup order and the exception seen inside or outside `aclose`.
+
+| Resource behavior                   | Guest trace                                         |
+| ----------------------------------- | --------------------------------------------------- |
+| Closes without suspension           | close, closed, finally, after                       |
+| Reaches an unshielded checkpoint    | close, CancelledError, finally, after               |
+| Raises during cleanup               | close, finally, ValueError("cleanup failed"), after |
+| Awaits a host reply inside a shield | close, host reply, closed, finally, after           |
+
+For the host wait, each worker registers a pending future, dumps the suspended session, closes it and restores into a fresh session.
+The driver checks the pending call ID before supplying the reply.
+After completion, the restored session must still reject an invalid resource argument without a file provider.
+The typed cases start with a fresh session and check that the host serves the complete resource module and its annotated base class.
+A checked caller closes an `AsyncResource` subclass and observes its state change.
+A second caller passing `1` gets `invalid-argument-type` for the installed function's `AsyncResource` annotation.
+
+### Full-package blockers
+
+1. **Import resolution.** With all installed files available under `/anyio`, `from anyio import aclose_forcefully` raises `ImportError` before any host file read.
+    The absolute import `from anyio._core._resources import aclose_forcefully` also performs zero reads and reports that `anyio` is not a package.
+    Loading the initializer under its canonical name requires resolving this collision while preserving programs that use the supplied subset.
+1. **Initializer dependencies.** The aliased initializer first reaches `from abc import abstractmethod`.
+    The separate `abc_import` case reproduces this standard-library gap.
+    Re-run the initializer after each dependency change to identify its next actual import.
+1. **Event loop module.** The initializer re-exports `get_all_backends` from `_core._eventloop`; on CPython it returns `('asyncio', 'trio')`.
+    Loading the event loop source alone first stops at `import threading`; the source also uses `threading.local()`, `collections.abc`, `contextvars.Token` and `importlib.import_module`.
+    The `threading_import` and `collections_import` cases reproduce the first blockers independently.
+1. **Async cleanup backend.** The upstream `_tasks` source first fails at `collections.abc`.
+    Parsing the asyncio backend requires `async for`; `async_for` reproduces the syntax gap.
+    Once parsing succeeds, compare backend dependencies against `missing_asyncio_attributes`, including `asyncio.get_running_loop` and `Task.add_done_callback`, before attempting to run the backend.
+1. **Typing.** Canonical `anyio` uses Monty's bundled subset stub, which omits both `get_all_backends` and `aclose_forcefully`.
+    The `typed_ordinary_resource` case checks that `from anyio import aclose_forcefully` reports `missing-module-member` before reading files.
+    Package resolution and typing must select the same sources before checking valid and invalid callers of the full package.
 
 To use the existing concurrency transport without the JS bindings, export the isolated cases and their CPython results to a new directory.
 
