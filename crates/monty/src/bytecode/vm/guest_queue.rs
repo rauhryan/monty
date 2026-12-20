@@ -25,6 +25,8 @@ impl VM<'_> {
     /// Public and private queues use the same storage and reservation protocol.
     fn allocate_queue(&mut self, capacity: u32, public_maxsize: Option<i64>) -> Value {
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<asyncio::GuestQueue>> --
+        // The new future has no queue or operation until this initialization.
         future.queue = Some(Box::new(GuestQueue {
             capacity: capacity as usize,
             public_maxsize,
@@ -72,6 +74,8 @@ impl VM<'_> {
         }
         self.heap.inc_ref(*id);
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
+        // drop-lint: ignore drop std::option::Option<asyncio::QueueOperation> --
+        // The new future has no queue or operation until this initialization.
         future.queue_op = Some(QueueOperation {
             join,
             join_ready: false,
@@ -249,6 +253,8 @@ impl Scheduler {
         let join = op.join;
         let join_ready = op.join_ready;
         op.task = None;
+        // drop-lint: ignore drop asyncio::ExternalFutureState --
+        // The queue routes delivery through op.task. Its pending future has no separate waiter.
         f.get_mut(heap).state = ExternalFutureState::Resolved(Value::None);
         drop(f);
         let HeapReadOutput::ExternalFuture(q) = heap.read(queue) else {

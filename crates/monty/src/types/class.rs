@@ -328,11 +328,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
             let lookup = class_getattr(self.id(), &attr, vm)
                 .and_then(|result| result.map(|call| call.require_synchronous(vm)).transpose());
             let hook = match lookup {
-                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::AttributeError) => {
-                    raise.drop_with(vm);
-                    None
+                Ok(hook) => hook,
+                Err(error) => {
+                    if matches!(&error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::AttributeError))
+                    {
+                        error.drop_with(vm);
+                        None
+                    } else {
+                        return Err(error);
+                    }
                 }
-                result => result?,
             };
             hook.filter(|value| !matches!(value, Value::None)).ok_or_else(|| {
                 ExcType::type_error_type_not_subscriptable(self.get(vm.heap).name.as_str(vm.heap, vm.interns))

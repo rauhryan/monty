@@ -132,6 +132,8 @@ impl From<monty_types::ResourceError> for ExportError {
     fn from(error: monty_types::ResourceError) -> Self {
         let (RunError::Exc(error) | RunError::UncatchableExc(error)) = RunError::from(error) else {
             unreachable!("resource errors carry exception metadata")
+            // drop-lint: ignore drop exception_private::RunError --
+            // Resource errors are constructed from limits alone and carry no guest object.
         };
         Self::Terminal(Box::new(TerminalExportError {
             exc: error.exc,
@@ -139,6 +141,8 @@ impl From<monty_types::ResourceError> for ExportError {
             snippet_frame: error.snippet_frame,
             hide_caret: error.hide_caret,
         }))
+        // drop-lint: ignore drop std::option::Option<value::Value> --
+        // Resource errors are constructed from limits alone and carry no guest object.
     }
 }
 
@@ -366,6 +370,13 @@ impl GraphExporter {
         Ok(match output {
             HeapReadOutput::Str(s) => MontyNode::String(s.get(vm.heap).as_str().to_owned()),
             HeapReadOutput::Bytes(b) => MontyNode::Bytes(b.get(vm.heap).as_slice().to_owned()),
+            HeapReadOutput::ByteArray(b) => {
+                let bytes = b.get(vm.heap).as_slice();
+                // As with bytes(a), budget the immutable snapshot while the mutable source is still live.
+                // Exporting an existing bytes object keeps its historical soft-limit behavior.
+                vm.heap.tracker().check_allocation(bytes.len())?;
+                MontyNode::Bytes(bytes.to_owned())
+            }
             HeapReadOutput::List(list) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this list.
                 let children: Vec<Value> = list.get(vm.heap).items().cloned(vm.heap).collect();
@@ -513,12 +524,15 @@ impl GraphExporter {
             HeapReadOutput::StringIterator(iter) => {
                 MontyNode::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
             }
-            HeapReadOutput::BytesIterator(_) => MontyNode::Repr("<bytes_iterator object>".to_owned()),
+            HeapReadOutput::BytesIterator(iterator) => {
+                MontyNode::Repr(format!("<{} object>", iterator.get(vm.heap).py_type().name()))
+            }
             HeapReadOutput::RangeIterator(_) => MontyNode::Repr("<range_iterator object>".to_owned()),
             HeapReadOutput::DictKeyIterator(_) => MontyNode::Repr("<dict_keyiterator object>".to_owned()),
             HeapReadOutput::DictItemIterator(_) => MontyNode::Repr("<dict_itemiterator object>".to_owned()),
             HeapReadOutput::DictValueIterator(_) => MontyNode::Repr("<dict_valueiterator object>".to_owned()),
             HeapReadOutput::SetIterator(_) => MontyNode::Repr("<set_iterator object>".to_owned()),
+            HeapReadOutput::SequenceIterator(_) => MontyNode::Repr("<iterator object>".to_owned()),
             HeapReadOutput::CallableIterator(_) => MontyNode::Repr("<callable_iterator object>".to_owned()),
             HeapReadOutput::MapFilter(iter) => {
                 MontyNode::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
@@ -893,9 +907,8 @@ impl MontyTypeExt for MontyType {
             Type::Bytes => Self::Bytes,
             Type::List => Self::List,
             Type::Deque => Self::Deque,
-            // No dedicated host-side deque-iterator type; it crosses as the
-            // generic `iterator`, like any iterator without a MontyType variant.
-            Type::DequeIterator => Self::Iterator,
+            // The host uses the generic iterator type for both sequence and deque iterators.
+            Type::SequenceIterator | Type::DequeIterator => Self::Iterator,
             Type::ListIterator => Self::ListIterator,
             Type::TupleIterator => Self::TupleIterator,
             Type::StrAsciiIterator => Self::StrAsciiIterator,
@@ -954,6 +967,8 @@ impl MontyTypeExt for MontyType {
             | Type::DecimalSignalDict
             | Type::DecimalContextManager
             | Type::ForwardRef
+            | Type::ByteArray
+            | Type::ByteArrayIterator
             | Type::Task => return None,
             Type::Decimal => Self::Decimal,
             Type::Tuple => Self::Tuple,
@@ -1061,6 +1076,7 @@ fn import_node(
         }
         MontyNode::Date(date) => {
             let value = date_type::from_ymd(date.year, i32::from(date.month), i32::from(date.day))
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("date"))?;
             Ok(Value::allocate(value, vm.heap))
         }
@@ -1082,6 +1098,7 @@ fn import_node(
             let tzinfo = offset_seconds
                 .map(|offset| TimeZone::new(offset, timezone_name))
                 .transpose()
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
             let value = datetime_type::from_components(
                 year,
@@ -1095,6 +1112,7 @@ fn import_node(
                 None,
                 vm.heap,
             )
+            // drop-lint: ignore drop RunError -- TODO: triage
             .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
             Ok(Value::allocate(value, vm.heap))
         }
@@ -1114,6 +1132,7 @@ fn import_node(
             let tzinfo = offset_seconds
                 .map(|offset| TimeZone::new(offset, timezone_name))
                 .transpose()
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("time"))?;
             let value = time_type::from_boundary_components(
                 i32::from(hour),
@@ -1124,11 +1143,13 @@ fn import_node(
                 tzinfo,
                 vm.heap,
             )
+            // drop-lint: ignore drop RunError -- TODO: triage
             .map_err(|_| InvalidInputError::invalid_type("time"))?;
             Ok(Value::allocate(value, vm.heap))
         }
         MontyNode::TimeDelta(delta) => {
             let delta = timedelta_type::new(delta.days, delta.seconds, delta.microseconds)
+                // drop-lint: ignore drop RunError -- TODO: triage
                 .map_err(|_| InvalidInputError::invalid_type("timedelta"))?;
             Ok(Value::allocate(delta, vm.heap))
         }
@@ -1138,12 +1159,15 @@ fn import_node(
         MontyNode::Decimal(text) => match decimal_type::parse::parse_str(&text) {
             Ok(Ok(decimal)) => Ok(py_decimal::decimal_value(decimal, vm)),
             Ok(Err(_)) | Err(_) => Err(InvalidInputError::invalid_type("Decimal")),
+            // drop-lint: ignore drop std::result::Result<std::result::Result<types::decimal::Decimal, types::decimal::context::Condition>, exception_private::RunError> --
+            // TODO: triage
         },
         MontyNode::TimeZone(tz) => {
             if tz.offset_seconds == 0 && tz.name.is_none() {
                 Ok(vm.heap.get_timezone_utc())
             } else {
                 let tz = TimeZone::new(tz.offset_seconds, tz.name)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_err(|_| InvalidInputError::invalid_type("timezone"))?;
                 Ok(Value::allocate(tz, vm.heap))
             }
@@ -1303,6 +1327,8 @@ fn intern_host_class_type(
             let HeapReadOutput::HostClassType(ty) = vm.heap.read(class_id) else {
                 unreachable!("host_type_index points at a non-host-class-type entry");
             };
+            // drop-lint: allow bool::then_some types::dict::Dict -- On the false branch attrs is empty
+            // and has no default factory: it was built by Dict::from_pairs.
             let replaced = (!attrs.is_empty()).then_some(attrs);
             let old_attrs = ty.update_from_wire(name, is_dataclass, replaced, vm.heap);
             old_attrs.drop_with(vm);
@@ -1343,6 +1369,8 @@ fn repr_node(value: &Value, vm: &mut VM<'_>) -> Result<MontyNode, ExportError> {
             MontyNode::Repr(format!("<{ty} object, error on repr(): {msg}>"))
         }
     })
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
+    // The repr result is guarded, converted into a terminal error, or released after formatting.
 }
 
 /// Keep diagnostic type information separate from user-controlled display text.

@@ -10,11 +10,11 @@ Behavioral snapshot tests create current state in memory, serialize it, and inde
 | `dump_v14.bin`        | Reject a genuine upstream snapshot below the supported minimum.                            | Upstream dataclass change, `9000dc6c`.                                          |
 | `anyio_scope_v35.bin` | Reject genuine suspended state retaining the old cancellation signal and an active shield. | AnyIO scope change, `e5077481`.                                                 |
 
-[Dump compatibility tests](../dump_compat.rs) reject all the upstream v14–18 files, including the location,
-type, name, iteration and pattern-matching fixtures.
+[Dump compatibility tests](../dump_compat.rs) reject all the upstream v14–19 files, including the location,
+type, name, iteration, method call and pattern-matching fixtures.
 Upstream commit `bf1ff80c` supplied `location_table_v1.bin`.
 Commit `e2e5d285` retained the v16 fixture from `534cb25d` as `dump_v16_main.bin` and added `dump_v16.bin`.
-The frozen v40 idle session covers legacy location maps.
+The frozen v40 snapshots and v50 type fixture now test rejection before payload decoding.
 Commit `4f5393e4` produced `types_v50.bin` with `TYPES_FIXTURE_STATE` and `TYPES_FIXTURE_CALL`.
 
 See [the dump format](../../src/dump_format.rs) for the writer version and minimum supported version.
@@ -25,11 +25,13 @@ Never regenerate historical files with the current serializer.
 
 ```text
 3ef060e2943c2a4c07bae6f341e165d93663fcd140bd21be569a75d73a047051  anyio_scope_v35.bin
+f0df832381e7cd775e42a11b105bdacdeb95e633535a0657176e1ea70b09edf2  calls_v18.bin
 59697b04dd7ac16102938284667d12a3634aa0c35acb0b1297d6beb76f47fd3c  dump_v14.bin
 2780f46b7efe38eed8b876e0ac69b22bdb3f1d0897a586857a5e06a4b67bf558  dump_v16.bin
 02f21e707f918ee952f50d78cd1c0a206d15a258e2eefcf05eddd1273cf68e9d  dump_v16_main.bin
 a8dcfa41497a5ce0bbca125df2997d7b9fc802b51208129a9a7d30b551d8d498  dump_v17.bin
 c0623334809e700613b8aca14cc1f2b78f097f8b836ce9ef726ac89133cd9d1a  dump_v18.bin
+4046699fa6a5207d3e76aae2ce2d16400f72fb62af7aace3ba63a17af9604e90  dump_v19.bin
 72af94f9396f082c1bcc85562ca0e50106a68c5594bf9013542ff3ca829b5a08  dump_v36.bin
 b4a7d974ae30823d67d47bdcf1c0631c80d684c65b7d05d4d318385b1f02cb39  dump_v37.bin
 7d5dc25c349e37ceade570c5955d6cbe6fc1ed98e61d21df46b4ba1085c8b83c  fnmatch_v17.bin
@@ -50,7 +52,8 @@ The snapshot files total 117701 bytes.
 Do not regenerate these files; use the capture command to create a separate candidate for a later baseline.
 Freezing this producer does not itself enable another snapshot format or promise compatibility with upstream snapshots.
 
-To verify these exact bytes against a current consumer build:
+Only a historical consumer that accepts format 40 can replay these bytes.
+To verify a compatible historical build, run
 
 ```sh
 python3 tools/concurrency/run.py verify-baseline \

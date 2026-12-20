@@ -239,7 +239,6 @@ pub(crate) struct CancelScope {
     pub id: u64,
     pub owner: TaskId,
     pub run: u64,
-    #[serde(flatten)]
     pub state: CancelScopeState,
     pub shield: bool,
     pub cancel_called: bool,
@@ -247,41 +246,12 @@ pub(crate) struct CancelScope {
     pub signal: Option<Value>,
 }
 
-/// A scope has one lexical lifetime. The wire adapter retains the exact v35
-/// entered/exited map fields already written by genuine current fixtures.
+/// A scope has one lexical lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "CancelScopeStateWire", into = "CancelScopeStateWire")]
 pub(crate) enum CancelScopeState {
     Created,
     Active,
     Exited,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CancelScopeStateWire {
-    entered: bool,
-    exited: bool,
-}
-
-impl From<CancelScopeStateWire> for CancelScopeState {
-    fn from(state: CancelScopeStateWire) -> Self {
-        if state.exited {
-            Self::Exited
-        } else if state.entered {
-            Self::Active
-        } else {
-            Self::Created
-        }
-    }
-}
-
-impl From<CancelScopeState> for CancelScopeStateWire {
-    fn from(state: CancelScopeState) -> Self {
-        Self {
-            entered: state != CancelScopeState::Created,
-            exited: state == CancelScopeState::Exited,
-        }
-    }
 }
 
 /// Bounded FIFO storage. Waiter IDs own references; reserved borrows a waiter.
@@ -527,6 +497,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Awaiter {
         if let Some(id) = self.heap_ref() {
             heap.dec_ref(id);
         }
+        // drop-lint: ignore drop Awaiter -- heap_ref names the one owned ID, released above, or None for Task.
     }
 }
 
@@ -736,6 +707,15 @@ pub(crate) struct GatherFuture {
     pub state: GatherState,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for GatherFuture {
+    fn drop_with(self, heap: &mut C) {
+        for id in self.items {
+            heap.dec_ref(id);
+        }
+        self.state.drop_with(heap);
+    }
+}
+
 /// Lifecycle phase of a [`GatherFuture`].
 ///
 /// See the `GatherFuture` docs for the transition rules.
@@ -752,6 +732,17 @@ pub(crate) enum GatherState {
     /// is cached so subsequent awaits re-raise its identity. Clone with heap
     /// context when transitioning into this state.
     Failed(RunError),
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for GatherState {
+    fn drop_with(self, heap: &mut C) {
+        match self {
+            Self::Pending => {}
+            Self::Completed(value) => value.drop_with(heap),
+            Self::Failed(err) => err.drop_with(heap),
+            Self::Awaited(awaited) => awaited.drop_with(heap),
+        }
+    }
 }
 
 /// Children of a gather that are still in flight → the slots each fills in the
@@ -788,6 +779,13 @@ pub(crate) struct AwaitedGather {
     /// Results from each gather item, in order. Indices align with
     /// `GatherFuture::items`. Filled as tasks complete and externals resolve.
     pub results: Vec<Option<Value>>,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for AwaitedGather {
+    fn drop_with(self, heap: &mut C) {
+        self.awaiter.drop_with(heap);
+        self.results.drop_with(heap);
+    }
 }
 
 impl GatherFuture {

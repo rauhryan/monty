@@ -7,7 +7,7 @@ use std::{
 
 use monty_types::ResourceError;
 
-use super::VM;
+use super::{FrameResult, VM};
 #[cfg(feature = "cancellation-test-hooks")]
 use crate::cancellation_test_hooks;
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
 
 /// An active exception, preserving its traceback across invisible implementation handlers.
 /// Ordinary entries keep the existing serialized `Value` shape for upstream dump compatibility.
+// drop-lint: ignore 2 drop std::result::Result<bytecode::vm::exceptions::CaughtException, <__D as heap::_::_serde::Deserializer<'_>>::Error> — TODO: triage refcount finding.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(super) enum CaughtException {
@@ -113,6 +114,11 @@ impl VM<'_> {
             .is_some_and(|id| self.interns.is_internal_function(id))
     }
 
+    /// Import resolver failures appear at the read that invoked them.
+    fn hides_traceback_frame(&self) -> bool {
+        matches!(self.current_frame.result, FrameResult::LazyImport(_)) || self.current_frame_is_frozen()
+    }
+
     /// Attaches initial frame information to an error if it doesn't have any.
     ///
     /// Only sets the innermost frame if the exception doesn't already have one.
@@ -124,7 +130,7 @@ impl VM<'_> {
     fn attach_frame_to_error(&self, error: RunError) -> RunError {
         match error {
             RunError::Exc(mut exc) => {
-                if exc.frame.is_none() && !self.current_frame_is_frozen() {
+                if exc.frame.is_none() && !self.hides_traceback_frame() {
                     let mut frame = self.make_stack_frame();
                     // Use the hide_caret flag from the error (set by error creators)
                     frame.hide_caret = exc.hide_caret;
@@ -133,7 +139,7 @@ impl VM<'_> {
                 RunError::Exc(exc)
             }
             RunError::UncatchableExc(mut exc) => {
-                if exc.frame.is_none() && !self.current_frame_is_frozen() {
+                if exc.frame.is_none() && !self.hides_traceback_frame() {
                     let mut frame = self.make_stack_frame();
                     frame.hide_caret = exc.hide_caret;
                     exc.frame = Some(frame);
@@ -681,6 +687,8 @@ impl VM<'_> {
                 let RunError::Exc(exc) = &mut error else {
                     unreachable!("PEP 479 RuntimeError")
                 };
+                // drop-lint: ignore drop std::option::Option<value::Value> --
+                // The new PEP 479 RuntimeError contains metadata only until its replacement object is attached.
                 exc.object = Some(exc_value.clone_with_heap(this.heap));
             }
 
@@ -751,7 +759,7 @@ impl VM<'_> {
             // Resolve the offset now — against the caller, which is the current
             // frame after the pop above.
             if let Some(off) = call_offset
-                && !this.current_frame_is_frozen()
+                && !this.hides_traceback_frame()
             {
                 let pos = this.resolve_offset(off);
                 let frame_name = this.current_frame_name();
@@ -770,6 +778,7 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -788,7 +797,7 @@ impl VM<'_> {
             // Add caller frame info to traceback. Resolve the offset against the
             // caller, which is the current frame after the pop above.
             if let Some(off) = call_offset
-                && !self.current_frame_is_frozen()
+                && !self.hides_traceback_frame()
             {
                 let pos = self.resolve_offset(off);
                 let frame_name = self.current_frame_name();

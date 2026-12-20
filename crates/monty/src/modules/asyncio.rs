@@ -414,6 +414,7 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             ) => {}
             Some(HeapData::Generator(_)) => {
                 let continuation = mem::replace(arg, Value::None);
+                // drop-lint: ignore drop value::Value -- mem::replace moved the continuation out and left Value::None.
                 *arg = vm.frozen_awaitable(FrozenFunction::HostContinuation, vec![continuation], false)?;
             }
             _ => {

@@ -920,6 +920,7 @@ pub enum Node<F> {
     Import {
         /// The modules to import, each with a module name and binding target.
         names: Vec<ImportName>,
+        lazy: bool,
     },
     /// From-import statement (e.g., `from typing import TYPE_CHECKING`).
     ///
@@ -933,6 +934,7 @@ pub enum Node<F> {
         /// The import_name is the name in the module, the binding is the local name
         /// (alias if provided, otherwise the import name) with resolved namespace slot.
         names: Vec<(StringId, Identifier)>,
+        lazy: bool,
         /// Source position for error reporting.
         position: CodeRange,
     },
@@ -1064,7 +1066,8 @@ pub enum Operator {
     Or,
 }
 
-/// Defined separately since these operators always return a bool.
+/// Comparison, identity and membership operators. Rich comparisons may return
+/// arbitrary Python values; identity and membership always return a bool.
 ///
 /// The strum `serialize` attribute on each variant is the source-level symbol,
 /// and drives both `Display` and [`as_str`](Self::as_str).

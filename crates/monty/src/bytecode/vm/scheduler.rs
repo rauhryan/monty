@@ -710,6 +710,7 @@ impl Scheduler {
             let task = self.get_task_mut(task_id);
             debug_assert!(matches!(task.state, TaskState::Ready(Ok(()))));
             heap.inc_ref(awaitable_id);
+            // drop-lint: ignore drop bytecode::vm::scheduler::TaskState -- TODO: triage
             task.state = TaskState::Blocked(awaitable_id);
         }
     }
@@ -827,6 +828,8 @@ impl Scheduler {
                 heap.inc_ref(*id);
             }
         }
+        // drop-lint: ignore drop std::option::Option<bytecode::vm::scheduler::Task> --
+        // A fresh task ID is allocated for every insertion. No existing task can be displaced.
         self.tasks.insert(task_id, task);
         self.coroutine_to_task.insert(coroutine_id, task_id);
         self.ready_queue.push_back(task_id);

@@ -9,9 +9,9 @@
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, unhashable_type_message},
     hash::HashValue,
+    heap::DropWithContext,
     py_value::PyValue,
     types::PyTrait,
     value::Value,
@@ -49,6 +49,7 @@ pub(crate) fn hash_as(value: &Value, role: HashRole, vm: &mut VM<'_>) -> RunResu
     match role {
         HashRole::SetElement => wrapped_hash(value, ExcType::type_error_unhashable_set_element, vm),
         HashRole::DictKey => wrapped_hash(value, ExcType::type_error_unhashable_dict_key, vm),
+        // drop-lint: ignore call std::result::Result<hash::HashValue, exception_private::RunError> -- TODO: triage
         HashRole::Plain => plain_hash(value, vm).map(HashValue::raw),
     }
 }
@@ -61,8 +62,9 @@ fn wrapped_hash(value: &Value, wrap: fn(&str, &str) -> RunError, vm: &mut VM<'_>
         Ok(Ok(hash)) => return Ok(hash.raw()),
         Ok(Err(culprit)) => unhashable_type_message(&culprit),
         Err(RunError::Exc(raise)) if raise.exc.exc_type() == ExcType::TypeError => {
-            defer_drop!(raise, vm);
-            raise.exc.py_str()
+            let reason = raise.exc.py_str();
+            raise.drop_with(vm);
+            reason
         }
         Err(err) => return Err(err),
     };

@@ -1,6 +1,6 @@
 //! Cancellation delivery shared by public tasks, owned children and AnyIO scopes.
 
-use std::iter;
+use std::{iter, mem};
 
 use ahash::AHashSet;
 use smallvec::{SmallVec, smallvec};
@@ -128,7 +128,8 @@ impl VM<'_> {
         let mut signal = ExcType::cancelled_error(&cancel.reason);
         signal.materialize_object(self.heap);
         if let RunError::Exc(error) = &signal {
-            task.child_cancel_signal = error.object.as_ref().map(|value| value.clone_with_heap(self.heap));
+            let signal = error.object.as_ref().map(|value| value.clone_with_heap(self.heap));
+            mem::replace(&mut task.child_cancel_signal, signal).drop_with(self.heap);
         }
         signal
     }
@@ -159,6 +160,8 @@ impl VM<'_> {
                     }
                     let future = future.get_mut(self.heap);
                     if let Some(public) = &mut future.public_task {
+                        // drop-lint: allow Vec::retain Awaiter --
+                        // Only Task observers are removed. They carry no owned heap references.
                         public
                             .waiters
                             .retain(|a| !matches!(a, Awaiter::Task(id) if *id == task));

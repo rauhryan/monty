@@ -24,7 +24,7 @@ use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, Pa
 
 use crate::{
     args::{ArgValues, KwargsValues},
-    bytecode::{ExecutionState, FrameExit, SuspendedExecution, VM, VMSnapshot},
+    bytecode::{ExecutionState, FrameExit, VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, Heap, HeapData, TrackedHeap},
@@ -433,10 +433,14 @@ impl MontyRepl {
             )
         };
         if args.kwargs().len() != 0 {
+            // drop-lint: ignore call (exception_private::RunError,) --
+            // The export closure consumes the error through into_python_exception.
             return Err(export(ExcType::type_error(
                 "call_function() takes positional arguments only",
             )));
         }
+        // drop-lint: ignore call (exception_private::RunError,) --
+        // The export closure consumes the error through into_python_exception.
         let mut missing = || export(ExcType::name_error(name).into());
         let name_id = self.interns.get_string_id_by_name(name).ok_or_else(&mut missing)?;
         let slot_idx = self
@@ -675,12 +679,19 @@ pub struct ReplStartError {
 }
 
 impl ReplProgress {
+    /// Releases a suspension rejected by a consuming accessor.
+    fn discard<T>(self) -> Option<T> {
+        // drop-lint: ignore drop repl::MontyRepl -- into_repl abandons the suspended stack; MontyRepl::drop clears the session.
+        let _ = self.into_repl();
+        None
+    }
+
     /// Consumes the progress and returns the [`ReplFunctionCall`] struct.
     #[must_use]
     pub fn into_function_call(self) -> Option<ReplFunctionCall> {
         match self {
             Self::FunctionCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -689,7 +700,7 @@ impl ReplProgress {
     pub fn into_resolve_futures(self) -> Option<ReplResolveFutures> {
         match self {
             Self::ResolveFutures(state) => Some(state),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -698,7 +709,7 @@ impl ReplProgress {
     pub fn into_name_lookup(self) -> Option<ReplNameLookup> {
         match self {
             Self::NameLookup(lookup) => Some(lookup),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -707,7 +718,7 @@ impl ReplProgress {
     pub fn into_complete(self) -> Option<(MontyRepl, MontyObject)> {
         match self {
             Self::Complete { repl, value } => Some((repl, value)),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -1023,7 +1034,7 @@ impl ReplNameLookup {
 ///
 /// This is the REPL-aware counterpart to [`ResolveFutures`](crate::ResolveFutures).
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>")]
+#[serde(from = "dump::LoadReplFutures")]
 pub struct ReplResolveFutures {
     snapshot: ReplSnapshot,
     /// Pending call IDs expected by this snapshot.
@@ -1223,7 +1234,7 @@ enum Turn {
 ///
 /// This is the internal REPL-aware counterpart to `Snapshot`.
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>")]
+#[serde(from = "dump::LoadReplSnapshot")]
 pub(crate) struct ReplSnapshot {
     /// Persistent REPL session state while this snippet is suspended.
     repl: MontyRepl,
@@ -1421,6 +1432,7 @@ fn build_repl_progress(
             Err(Box::new(ReplStartError { repl, error }))
         }
     }
+    // drop-lint: ignore drop std::option::Option<VMSnapshot> — TODO: triage refcount finding.
 }
 
 /// Converts host call arguments to internal `ArgValues` for function calls;

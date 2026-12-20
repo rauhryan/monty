@@ -283,6 +283,8 @@ fn start_external_future_task(vm: &mut VM<'_>, future_id: HeapId, handle: HeapId
             };
 
             let awaiter = Awaiter::user_task(handle, vm.heap);
+            // drop-lint: ignore drop asyncio::ExternalFutureState --
+            // ExternalStart::Pending requires an unclaimed future with no waiter.
             future.get_mut(vm.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
         }
         ExternalStart::Busy => vm.settle_task_handle(

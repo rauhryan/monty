@@ -261,6 +261,7 @@ class ExternalException(TypedDict):
 ExcType = Literal[
     'Exception',
     'BaseException',
+    'BufferError',
     'asyncio.CancelledError',
     'GeneratorExit',
     'SystemExit',

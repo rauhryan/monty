@@ -81,7 +81,11 @@ impl VM<'_> {
 
     pub(super) fn root_error_shutdown(&mut self, error: RunError) -> RunResult<()> {
         let owner = self.scheduler.current_task_id().expect("run owner");
-        self.scheduler.get_task_mut(owner).root_shutdown_error = Some(Box::new(error));
+        self.scheduler
+            .get_task_mut(owner)
+            .root_shutdown_error
+            .replace(Box::new(error))
+            .drop_with(self.heap);
         let result = self.root_shutdown_return().expect("root obligations");
         match result? {
             super::AwaitResult::Yield(_) => {
@@ -89,7 +93,8 @@ impl VM<'_> {
                 self.current_frame.park(self.module_code);
                 self.scheduler.set_current_task(None);
             }
-            super::AwaitResult::FramePushed | super::AwaitResult::ValueReady(_) => {}
+            super::AwaitResult::FramePushed => {}
+            super::AwaitResult::ValueReady(value) => value.drop_with(self),
         }
         Ok(())
     }
@@ -123,6 +128,8 @@ impl VM<'_> {
 
     pub(crate) fn new_task_group(&mut self, anyio: bool) -> Value {
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<asyncio::TaskGroup>> --
+        // The freshly allocated pending future has neither group nor registered waiter.
         future.task_group = Some(Box::new(TaskGroup {
             anyio,
             cancel_scope: None,
@@ -245,6 +252,8 @@ impl VM<'_> {
             drop(future);
             let mut entry = ExternalFuture::new_pending(self.allocate_call_id(), None);
             entry.protected_group_entry = true;
+            // drop-lint: ignore drop asyncio::ExternalFutureState --
+            // The freshly allocated pending future has neither group nor registered waiter.
             entry.state = ExternalFutureState::Resolved(Value::Ref(id));
             return Ok(CallResult::Value(Value::Ref(
                 self.heap.allocate(HeapData::ExternalFuture(Box::new(entry))),
@@ -260,6 +269,8 @@ impl VM<'_> {
             (Some(Value::Ref(a)), Some(b)) if *a == b);
         let cancel = (exc.is_some() && !guest_cancel) || group.failure_pending;
         if let Some(exc) = exc.filter(|_| !internal && !cancelled && !guest_cancel) {
+            // drop-lint: ignore drop std::option::Option<value::Value> --
+            // Only the transition from Active to Exiting records the body error.
             group.body_error = Some(Value::Ref(exc));
             self.heap.inc_ref(exc);
         }
@@ -342,6 +353,8 @@ impl VM<'_> {
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
             unreachable!()
         };
+        // drop-lint: ignore drop std::option::Option<value::Value> --
+        // Only a group without a pending interrupt is eligible for delivery.
         future.get_mut(self.heap).task_group.as_mut().expect("group").interrupt = signal;
         drop(future);
         for (handle, target) in handles {
@@ -385,6 +398,8 @@ impl VM<'_> {
             let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
                 unreachable!()
             };
+            // drop-lint: ignore drop std::option::Option<value::Value> --
+            // Only a group without a pending interrupt is eligible for delivery.
             future.get_mut(self.heap).task_group.as_mut().expect("group").interrupt = signal;
         }
         Some(error)
@@ -459,6 +474,10 @@ impl VM<'_> {
                         unreachable!("scope protocol error")
                     };
                     errors.push(error.object.take().expect("materialized scope protocol error"));
+                    // drop-lint: ignore drop exception_private::ExceptionRaise --
+                    // The scope error transfers its materialized exception object into errors.
+                    // drop-lint: ignore drop exception_private::RunError --
+                    // The scope error transfers its materialized exception object into errors.
                 }
             }
             let result = if errors.is_empty() {
@@ -489,6 +508,8 @@ impl VM<'_> {
                     ),
                 );
                 let mut raised = ExceptionRaise::from(simple.clone());
+                // drop-lint: ignore drop std::option::Option<value::Value> --
+                // Converting SimpleException initializes the object slot to None.
                 raised.object = Some(Value::Ref(self.heap.allocate(HeapData::Exception(Box::new(
                     ExceptionObject {
                         simple,
@@ -504,6 +525,8 @@ impl VM<'_> {
             roots.retain(|root| *root != id);
             Value::Ref(id).drop_with(self);
             self.deliver_awaiter_result(awaiter, result);
+            // drop-lint: ignore drop std::vec::Vec<value::Value> --
+            // The nonempty branch transfers all errors into the exception tuple.
         }
     }
 }

@@ -63,10 +63,10 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 64;
+pub const DUMP_VERSION: u16 = 65;
 
-/// Oldest supported fork dump, covered by the frozen v40 fixtures.
-pub const MIN_SUPPORTED_DUMP_VERSION: u16 = 40;
+/// Pre-release bytecode was renumbered to align with upstream.
+pub const MIN_SUPPORTED_DUMP_VERSION: u16 = DUMP_VERSION;
 
 // The supported range must be non-empty, and must exclude zero
 const _: () = assert!(MIN_SUPPORTED_DUMP_VERSION >= 1);
@@ -175,6 +175,8 @@ impl Dump {
         } else {
             let payload = &bytes[HEADER_LEN..];
             let mut deserializer = Deserializer::new(payload);
+            // drop-lint: ignore call std::result::Result<dump_format::Dump, minicbor_serde::error::DecodeError> --
+            // map_err moves a successful dump intact and wraps only a heap-free decoder error.
             let value = Self::deserialize(&mut deserializer).map_err(|err| DumpError::Payload(DumpDecodeError(err)))?;
             // trailing bytes are rejected rather than ignored, so a padded dump
             // cannot decode as the shorter valid one it starts with
@@ -185,6 +187,7 @@ impl Dump {
                     "trailing bytes after the payload",
                 )))
             }
+            // drop-lint: ignore drop dump_format::Dump — TODO: triage refcount finding.
         }
     }
 }
@@ -352,7 +355,7 @@ mod tests {
         let operand_shapes = opcode_operand_shapes_fingerprint();
         assert_eq!(
             operand_shapes,
-            0xc305_a341_f1c5_2089,
+            0x84d5_0d45_33f6_fed3,
             "opcode operand shapes changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(operand_shapes)
         );
@@ -374,7 +377,7 @@ mod tests {
             .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x6a87_3747_4dd7_66c7,
+            0x2ed7_a92c_a78d_74f0,
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );

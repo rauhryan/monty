@@ -55,7 +55,7 @@ use crate::{
 ///
 /// Uses `u32` to save space (4 bytes vs 8 bytes for `usize`). This limits us to
 /// ~4 billion unique interns, which is more than sufficient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct StringId(u32);
 
 impl StringId {
@@ -2280,6 +2280,8 @@ pub enum StaticStrings {
     Lambd,
     /// `last_node` parameter of `hashlib.blake2b()`.
     LastNode,
+    #[strum(serialize = "lazy_modules")]
+    LazyModules,
     /// `math.lcm()` function.
     Lcm,
     /// `math.ldexp()` function.
@@ -2375,7 +2377,7 @@ pub enum StaticStrings {
     Major,
     /// `os.makedirs()` function.
     Makedirs,
-    /// `bytes.maketrans()` and `str.maketrans()` static methods.
+    /// `bytes.maketrans()`, `bytearray.maketrans()` and `str.maketrans()` static methods.
     Maketrans,
     /// `sys.float_info.mant_dig` field.
     MantDig,
@@ -2509,6 +2511,8 @@ pub enum StaticStrings {
     /// `namedtuple(..., module=...)` keyword argument.
     #[strum(serialize = "module")]
     ModuleKwarg,
+    #[strum(serialize = "modules")]
+    Modules,
     /// Kwarg name `modulo` — `Context.power()`.
     Modulo,
     /// `time.monotonic()` function.
@@ -2898,6 +2902,8 @@ pub enum StaticStrings {
     Replace,
     /// `@dataclass(repr=...)`.
     Repr,
+    /// `bytearray.resize()` method.
+    Resize,
     /// `resolution` class constant of the `datetime` classes.
     Resolution,
     /// `Path.resolve()` method — yields a host call.

@@ -108,3 +108,7 @@ StaticMethod 173
 MethodDescriptor 174
 Super 175
 TypeAdapter 176
+MemberDescriptor 181
+GetSetDescriptor 182
+ByteArray 184
+ByteArrayIterator 185

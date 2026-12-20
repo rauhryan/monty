@@ -1,4 +1,4 @@
-//! Current and frozen v40 snapshot round trips, plus rejection of older formats.
+//! Current snapshot round trips and rejection of incompatible formats.
 
 use insta::assert_snapshot;
 use monty::{
@@ -15,12 +15,14 @@ use serde::{Deserialize, Serialize};
 /// arguments carry heap values.
 const FIXTURE_STATE: &str = concat!(
     include_str!("fixtures/concurrency/baseline/idle_state.py"),
+    "\nimport sys\nlazy import unresolved_dump.child\nlazy from math import isqrt as restored_isqrt\n",
     "\nrows = map(next, [iter([3]), iter([]), iter([5])])\n\ndef consume_rows():\n    return [value for value in rows]\n"
 );
 
 /// The host call the fixture is suspended on, from inside an `exec()` frame with a
 /// globals dict, a `finally` block, an `except` handler and an `__init__`.
-const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
+// Suspend with the prepared list.append handler on the stack.
+const FIXTURE_CALL: &str = "results = []\nresults.append(Pending(xs, d, b).result)\nresults[0] + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
@@ -67,6 +69,9 @@ assert alias == list[int] and opt == (int | None) and str(where) == '/data/file.
 assert with_default(1) == 2
 assert functools.reduce(lambda a, b: a + b, [1, 2, 3]) == 6
 assert add5(2) == 7
+assert restored_isqrt(81) == 9
+assert 'unresolved_dump.child' in sys.lazy_modules
+assert 'unresolved_dump' not in sys.modules
 (result, c.value)
 ";
 
@@ -99,12 +104,14 @@ Dynamic.self_ref = Dynamic
     )
     .unwrap();
     let bytes = dump("names.py", None, &[], SessionRef::Idle(&repl)).unwrap();
-    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
-        panic!("expected an idle session");
-    };
-    restored
-        .feed_run(OWNED_NAME_CHECK, vec![], PrintWriter::Disabled)
-        .unwrap();
+    for _ in 0..2 {
+        let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected an idle session");
+        };
+        restored
+            .feed_run(OWNED_NAME_CHECK, vec![], PrintWriter::Disabled)
+            .unwrap();
+    }
 }
 
 /// Current snapshots preserve the common heap types and suspended frames.
@@ -119,7 +126,7 @@ fn current_dump_loads_and_resumes() {
 /// Header-only protocol probes: unsupported versions must fail before CBOR decoding.
 #[test]
 fn unsupported_versions_are_rejected_before_payload() {
-    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (40, 64));
+    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (65, 65));
     for version in 0..MIN_SUPPORTED_DUMP_VERSION {
         let mut header = b"MONTY\0".to_vec();
         header.extend_from_slice(&version.to_le_bytes());
@@ -141,36 +148,6 @@ fn unsupported_versions_are_rejected_before_payload() {
                 max_supported: DUMP_VERSION,
             }
         );
-    }
-}
-
-/// Genuine v40 state loads without migration and re-dumps with the current header.
-#[test]
-fn frozen_v40_redumps_as_current_format() {
-    for bytes in [
-        include_bytes!("fixtures/baseline_v40/snapshots/idle.bin").as_slice(),
-        include_bytes!("fixtures/baseline_v40/snapshots/handled.bin").as_slice(),
-        include_bytes!("fixtures/baseline_v40/snapshots/unwinding.bin").as_slice(),
-        include_bytes!("fixtures/baseline_v40/snapshots/internal.bin").as_slice(),
-        include_bytes!("fixtures/baseline_v40/snapshots/queue.bin").as_slice(),
-        include_bytes!("fixtures/baseline_v40/snapshots/host.bin").as_slice(),
-    ] {
-        assert_eq!(&bytes[..8], b"MONTY\0\x28\0");
-        let loaded = Dump::load(bytes).unwrap();
-        let state = match &loaded.state {
-            Session::Idle(repl) => SessionRef::Idle(repl),
-            Session::Suspended(progress) => SessionRef::Suspended(progress),
-            Session::Running(progress) => SessionRef::Running(progress),
-        };
-        let current = dump("baseline.py", None, &[], state).unwrap();
-        assert_eq!(u16::from_le_bytes([current[6], current[7]]), DUMP_VERSION);
-        for state in [loaded.state, Dump::load(&current).unwrap().state] {
-            match state {
-                Session::Idle(repl) => drop(repl),
-                Session::Suspended(progress) => drop(progress.into_repl()),
-                Session::Running(_) => unreachable!("the frozen baseline contains REPL states"),
-            }
-        }
     }
 }
 
@@ -360,14 +337,7 @@ assert F.__delattr__ is deleter",
     .unwrap();
 }
 
-/// Type objects as the pre-refactor build stored them: dict and set keys hashed
-/// by type name, a generic alias, a chained exception, types held in class
-/// bodies and constants, and `id(int)`. Written once by the build before the
-/// native type table and never regenerated, so it checks those shims.
-#[expect(
-    dead_code,
-    reason = "records the source of the pinned fixture, which is never regenerated"
-)]
+/// Type keys, aliases, chained exceptions and class bodies held across a host call.
 const TYPES_FIXTURE_STATE: &str = r"
 import datetime
 import json
@@ -404,11 +374,6 @@ def suspended(n):
     return t
 ";
 
-/// The call the types fixture is suspended on.
-#[expect(
-    dead_code,
-    reason = "records the source of the pinned fixture, which is never regenerated"
-)]
 const TYPES_FIXTURE_CALL: &str = "suspended(1)";
 
 /// Fed after restoring the types fixture and resuming it into its `ValueError`.
@@ -443,12 +408,22 @@ assert caught == ['exception', 'lookup']
 'done'
 ";
 
-/// The pre-refactor types fixture loads, resumes into the `ValueError` its
-/// function raises, and every type-keyed value behaves as before.
+/// The type-keyed state survives a suspended call that raises after restore.
 #[test]
 fn types_fixture_loads_and_resumes() {
-    let bytes = include_bytes!("fixtures/types_v50.bin");
-    let loaded = Dump::load(bytes).expect("the pre-refactor types fixture loads");
+    let mut repl = MontyRepl::new("types.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(TYPES_FIXTURE_STATE, vec![], PrintWriter::Disabled)
+        .unwrap();
+    let progress = repl
+        .feed_start(
+            TYPES_FIXTURE_CALL,
+            vec![("host_call".into(), MontyObject::function("host_call", None))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let bytes = dump("types.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    drop(progress.into_repl());
+    let loaded = Dump::load(&bytes).unwrap();
     let Session::Suspended(progress) = loaded.state else {
         panic!("the types fixture was dumped suspended on a host call");
     };
@@ -461,6 +436,36 @@ fn types_fixture_loads_and_resumes() {
     let mut repl = err.repl;
     let checked = repl.feed_run(TYPES_FIXTURE_CHECK, vec![], PrintWriter::Stdout).unwrap();
     assert_eq!(checked, MontyObject::string("done"));
+}
+
+/// A partially consumed sequence iterator keeps its index and identity as a dict key.
+#[test]
+fn sequence_iterator_round_trip() {
+    let mut repl = MontyRepl::new("sequence.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+spent = iter(Sequence())
+list(spent)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
+assert next(spent, None) is None
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }
 
 /// Dict and set entries persist their hash, so the hash of every kind of key
@@ -773,11 +778,10 @@ asyncio.run(main())
     }
 }
 
-/// These genuine producers represent upstream state and the incompatible
-/// cancellation signal before queue accounting. Never regenerate.
+/// Genuine upstream and pre-reset fork dumps. Never regenerate these fixtures.
 #[test]
 fn historical_snapshots_are_rejected() {
-    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (40, 64));
+    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (65, 65));
     for (bytes, version) in [
         (include_bytes!("fixtures/dump_v14.bin").as_slice(), 14),
         (include_bytes!("fixtures/location_table_v1.bin").as_slice(), 15),
@@ -790,9 +794,36 @@ fn historical_snapshots_are_rejected() {
         (include_bytes!("fixtures/dump_v17.bin").as_slice(), 17),
         (include_bytes!("fixtures/fnmatch_v17.bin").as_slice(), 17),
         (include_bytes!("fixtures/dump_v18.bin").as_slice(), 18),
+        (include_bytes!("fixtures/calls_v18.bin").as_slice(), 18),
+        (include_bytes!("fixtures/dump_v19.bin").as_slice(), 19),
         (include_bytes!("fixtures/anyio_scope_v35.bin").as_slice(), 35),
         (include_bytes!("fixtures/dump_v36.bin").as_slice(), 36),
         (include_bytes!("fixtures/dump_v37.bin").as_slice(), 37),
+        (
+            include_bytes!("fixtures/baseline_v40/snapshots/idle.bin").as_slice(),
+            40,
+        ),
+        (
+            include_bytes!("fixtures/baseline_v40/snapshots/handled.bin").as_slice(),
+            40,
+        ),
+        (
+            include_bytes!("fixtures/baseline_v40/snapshots/unwinding.bin").as_slice(),
+            40,
+        ),
+        (
+            include_bytes!("fixtures/baseline_v40/snapshots/internal.bin").as_slice(),
+            40,
+        ),
+        (
+            include_bytes!("fixtures/baseline_v40/snapshots/queue.bin").as_slice(),
+            40,
+        ),
+        (
+            include_bytes!("fixtures/baseline_v40/snapshots/host.bin").as_slice(),
+            40,
+        ),
+        (include_bytes!("fixtures/types_v50.bin").as_slice(), 50),
     ] {
         assert_eq!(&bytes[..6], b"MONTY\0");
         assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), version);
@@ -855,28 +886,6 @@ fn location_tables_round_trip_tracebacks() {
         ~~~~~~~~~
       File "<string>", line 2, in <module>
     TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'
-    "#);
-}
-
-/// Dumps written before the byte-string layout hold a map per entry, which still loads.
-#[test]
-fn per_entry_location_maps_still_load() {
-    let loaded = Dump::load(include_bytes!("fixtures/baseline_v40/snapshots/idle.bin")).unwrap();
-    let Session::Idle(mut repl) = loaded.state else {
-        panic!("v40 fixture was dumped idle");
-    };
-    let err = repl
-        .feed_run("with_default(None)", vec![], PrintWriter::Stdout)
-        .unwrap_err();
-    assert_snapshot!(err.to_string(), @r#"
-    Traceback (most recent call last):
-      File "<python-input-1>", line 1, in <module>
-        with_default(None)
-        ~~~~~~~~~~~~~~~~~~
-      File "<python-input-0>", line 137, in with_default
-        return x + len(y)
-               ~~~~~~~~~~
-    TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'
     "#);
 }
 

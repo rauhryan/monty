@@ -368,6 +368,8 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
         }
         Err(err) => Err(err),
     }
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
+    // Successful repr is guarded, catchable errors are released, and other errors are returned.
 }
 
 /// `str(value)` as a Rust string.

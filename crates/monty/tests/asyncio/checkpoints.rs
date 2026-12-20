@@ -16,6 +16,45 @@ fn checkpoint_branches(progress: RunProgress) -> (usize, [RunProgress; 2]) {
     (bytes.len(), [progress, *restored])
 }
 
+/// Resolve the method before entering the argument, even when the argument
+/// replaces the target and suspends until the host supplies its result.
+#[test]
+fn prepared_method_survives_await_and_restore() {
+    let (wait, ids) = drive_to_resolve_futures(start_external(
+        r"
+class Service:
+    def send(self, message):
+        return 'original:' + message
+
+service = Service()
+async def message():
+    service.send = lambda value: 'replacement:' + value
+    return await exchange()
+
+result = service.send(await message())
+assert service.send('now') == 'replacement:now'
+try:
+    service.missing(await unexpected())
+except AttributeError:
+    pass
+result
+",
+    ));
+    let [id] = ids[..] else {
+        panic!("expected one message request");
+    };
+    let (_, branches) = checkpoint_branches(RunProgress::ResolveFutures(wait));
+    for branch in branches {
+        let reply = ExtFunctionResult::Return(MontyObject::string("hello"));
+        let result = branch
+            .into_resolve_futures()
+            .unwrap()
+            .resume(vec![(id, reply)], PrintWriter::Disabled)
+            .unwrap();
+        assert_eq!(result.into_complete().unwrap(), MontyObject::string("original:hello"));
+    }
+}
+
 /// Measure growth between two checkpoints so fixed program and session costs cancel out.
 #[test]
 fn compact_task_checkpoints_scale_with_live_state() {
