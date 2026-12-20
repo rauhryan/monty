@@ -67,17 +67,17 @@ recurse(5)
 // =============================================================================
 
 test('memory limit', async () => {
+  // With 100-byte strings, small platform differences put the 64 KiB limit
+  // on opposite sides of a VM checkpoint. Use 96 bytes to keep it between checks.
   const code = `
 result = []
 for i in range(1000):
-    result.append('x' * 100)
+    result.append('x' * 96)
 len(result)
 `
   const maxMemory = 64 * 1024
   const error = await t.throwsAsync(() => run(code, { limits: { maxMemory } }), isRuntimeError)
-  // On Linux, center the expectation between the first checkout (66,889 bytes)
-  // and subsequent checkouts (67,913 bytes) so this test also runs in isolation.
-  assertMemoryError(error, isWasm ? 85_500 : 67_401, maxMemory)
+  assertMemoryError(error, isWasm ? 84_327 : 66_752, maxMemory)
 })
 
 test('an allocation refused at an interpreter checkpoint leaves the session usable', async () => {
