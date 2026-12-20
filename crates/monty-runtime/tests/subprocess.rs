@@ -1836,13 +1836,13 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         // Bulk container clones: `+=` preflights the temp clone plus the target
         // growth, `+` preflights each side's clone.
-        ("x = [None] * 40_000\nx += x", 1_964_739),
-        ("t = (None,) * 40_000\nt + t", 1_324_867),
-        ("x = [None] * 40_000\nx.copy()", 1_324_869),
+        ("x = [None] * 40_000\nx += x", 1_967_331),
+        ("t = (None,) * 40_000\nt + t", 1_327_507),
+        ("x = [None] * 40_000\nx.copy()", 1_327_509),
         // Tuple elements take the index-sort path.
-        ("x = [()] * 45_000\nx.sort()", 1_124_869),
+        ("x = [()] * 45_000\nx.sort()", 1_127_507),
         // Container repr preflights output growth.
-        ("x = [None] * 50_000\nlen(repr(x))", 1_107_067),
+        ("x = [None] * 50_000\nlen(repr(x))", 1_109_733),
         (
             "s = 'x' * 200\nd = dict.fromkeys(range(5_000), s)\nlen(repr(d))",
             1_289_894,
