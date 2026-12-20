@@ -32,6 +32,14 @@ enum TaskState {
 // Every scheduler table bucket reserves this space, even when no task has a queued error.
 const _: () = assert!(size_of::<TaskState>() <= 2 * size_of::<usize>());
 
+/// Clones retain their payload allocations. Only failed wakeups also box the inline error.
+pub(super) fn error_delivery_bytes(error: &RunError, copies: usize, queued: usize) -> usize {
+    error
+        .clone_allocation_size()
+        .saturating_mul(copies)
+        .saturating_add(queued.saturating_mul(size_of::<RunError>()))
+}
+
 impl<C: ContainsHeap> DropWithContext<C> for TaskState {
     fn drop_with(self, heap: &mut C) {
         match self {

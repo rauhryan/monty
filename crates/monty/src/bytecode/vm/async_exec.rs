@@ -23,7 +23,7 @@ use crate::{
         GatherState, PendingChildren, TaskFuture, TaskFutureState, TaskGroupState, TaskId, UnawaitedWait,
         WaitCondition, WaitFuture, WaitFutureState, WaitPending,
     },
-    bytecode::vm::scheduler::{GatherErrorDelivery, SerializedTaskFrame},
+    bytecode::vm::scheduler::{GatherErrorDelivery, SerializedTaskFrame, error_delivery_bytes},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{
@@ -2172,11 +2172,7 @@ impl<'h> VM<'h> {
             queued = handle.awaiters.len();
             copies = copies.saturating_add(1).saturating_add(queued);
         }
-        // A waiter woken with an error holds its own boxed RunError until activation.
-        let required = error
-            .clone_allocation_size()
-            .saturating_mul(copies)
-            .saturating_add(queued.saturating_mul(size_of::<RunError>()));
+        let required = error_delivery_bytes(&error, copies, queued);
         if let Err(limit) = self.heap.tracker().check_allocation(required) {
             error.drop_with(self);
             return Err(limit.into());

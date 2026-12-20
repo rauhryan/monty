@@ -3,7 +3,7 @@ use std::mem;
 
 use ahash::AHashSet;
 
-use super::{AwaitResult, VM};
+use super::{AwaitResult, VM, scheduler::error_delivery_bytes};
 use crate::{
     args::ArgValues,
     asyncio::{Awaiter, CallId, CoroutineState, ExternalFuture, ExternalFutureState, PublicTask, TaskId},
@@ -273,7 +273,7 @@ impl VM<'_> {
                 unreachable!()
             };
             let joins = future.public_task.as_ref().expect("public task").waiters.len();
-            let required = error.clone_allocation_size().saturating_mul(joins.saturating_add(1));
+            let required = error_delivery_bytes(error, joins.saturating_add(1), joins);
             if let Err(limit) = self.heap.tracker().check_allocation(required) {
                 result.drop_with(self);
                 return Err(limit.into());

@@ -6,6 +6,18 @@ use crate::bytecode::vm::{
     scheduler::{CleanupLifetime, Task},
 };
 
+/// A failed public task caches one payload and can wake every joiner with a boxed copy.
+#[test]
+fn error_delivery_counts_cache_and_queued_wakeups() {
+    let error = RunError::internal(String::from("failure"));
+    let payload = "failure".len();
+    assert_eq!(error_delivery_bytes(&error, 1, 0), payload);
+    assert_eq!(
+        error_delivery_bytes(&error, 4, 3),
+        4 * payload + 3 * size_of::<RunError>()
+    );
+}
+
 /// Omitted fields recover their defaults without losing outstanding work on other tasks.
 #[test]
 fn task_snapshots_omit_only_inactive_delivery_and_cleanup_state() {

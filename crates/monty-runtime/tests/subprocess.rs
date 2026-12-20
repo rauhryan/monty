@@ -2434,10 +2434,32 @@ asyncio.run(main())",
         assert_memory_error(code, max_memory);
     }
 
-    // A failed task fans its exception out to every waiter in one batch, so the
-    // copies must be preflighted together. This case needs a host error to take
-    // that path: a sandbox `raise` hands the failure to one waiter at a time, so
-    // the copies are never live together.
+    // Hold the guest task until its joiners have registered. The error fits once,
+    // but the cached traceback and all queued copies exceed the budget together.
+    assert_memory_error(
+        r"import asyncio
+
+async def fail(gate):
+    await gate.get()
+    raise ValueError('x' * 500_000)
+
+async def waiter(task):
+    try:
+        await task
+    except ValueError:
+        pass
+
+async def main():
+    gate = asyncio.Queue()
+    task = asyncio.create_task(fail(gate))
+    waiters = [asyncio.create_task(waiter(task)) for _ in range(64)]
+    await asyncio.gather(*waiters, gate.put(None))
+
+asyncio.run(main())",
+        8 * 1024 * 1024,
+    );
+
+    // A task wrapping a host future has a separate error delivery path.
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
     let code = r"import asyncio
