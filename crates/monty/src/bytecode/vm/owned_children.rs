@@ -1,4 +1,4 @@
-//! Experimental task-owned children. Scheduling stays in Scheduler; futures own outcomes.
+//! The scheduler tracks child lifetimes. Each child handle stores its outcome and identifies its owning scope.
 use std::mem;
 
 #[cfg(test)]
@@ -299,10 +299,6 @@ impl VM<'_> {
             self.scheduler.get_task_mut(task).gather_errors.len(),
             usize::from(cancel)
         );
-        eprintln!(
-            "gather wake consumed=false; cancelled-before-delivery={cancel}; retained={}",
-            usize::from(cancel)
-        );
     }
 
     /// Probe the wake/delivery gap with a real suspended join, then abandon it.
@@ -323,6 +319,5 @@ impl VM<'_> {
         };
         assert!(future.child.as_ref().unwrap().consumed, "selected join receives error");
         assert!(!self.scheduler.get_task_mut(owner).children.contains(&id));
-        eprintln!("owned-child wake consumed=false; delivered consumed=true; scope root removed");
     }
 }

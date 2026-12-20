@@ -59,7 +59,7 @@ use crate::{
     builtins::{Builtins, type_},
     bytecode::{
         code::{Code, LocationEntry},
-        op::{ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, decode_assert_flags},
+        op::{ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_VALUE, decode_assert_flags},
     },
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -2096,11 +2096,10 @@ impl<'h> VM<'h> {
                         .generator_activation
                         .as_ref()
                         .is_some_and(GeneratorActivation::is_native);
-                    // Host-mode await lowers to delegation. Generator delegates
-                    // retain their durable return route; native awaitables use
-                    // the same Scheduler path as a direct native yield.
+                    // In gather, a generator can yield an awaitable directly or delegate
+                    // to another generator. Only awaitables go through the scheduler.
                     let native_await = native
-                        && (mode == 0
+                        && (mode == YIELD_VALUE
                             || matches!(
                                 self.peek().read_heap(self),
                                 Some(
@@ -2118,7 +2117,7 @@ impl<'h> VM<'h> {
                             Ok(AwaitResult::Yield(pending)) => return Ok(FrameExit::ResolveFutures(pending)),
                             Err(error) => catch!(self, error),
                         }
-                    } else if mode != 0 {
+                    } else if mode != YIELD_VALUE {
                         try_catch!(self, self.delegate_generator());
                     } else {
                         try_catch!(self, self.suspend_generator());

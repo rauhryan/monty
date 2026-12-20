@@ -15,7 +15,7 @@ use crate::{
 };
 
 impl VM<'_> {
-    /// Admit independently of experimental scopes. The live scheduler owns the
+    /// Admit a task outside a task group. The live scheduler owns the
     /// outcome root even when the last guest handle is discarded.
     pub(crate) fn spawn_named_task(&mut self, value: &Value, name: String) -> RunResult<Value> {
         // drop-lint: ignore call std::result::Result<(asyncio::TaskId, heap::HeapId), exception_private::RunError> --

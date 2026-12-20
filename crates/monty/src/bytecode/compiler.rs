@@ -18,7 +18,8 @@ use super::{
     code::{Code, HandlerKind},
     op::{
         ASSERT_CHECKED, FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD,
-        IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, assert_flags,
+        IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE,
+        assert_flags,
     },
 };
 use crate::{
@@ -1703,14 +1704,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 unreachable!("raw callable expression survived preparation")
             }
 
-            Expr::Yield(value) | Expr::YieldFrom(value) => {
-                self.compile_expr(value)?;
-                self.code.set_location(expr_loc.position, None);
-                // One opcode slot; the operand distinguishes plain yield/delegation.
-                self.code
-                    .emit_u8(Opcode::Yield, u8::from(matches!(expr_loc.expr, Expr::YieldFrom(_))))?;
-            }
-
             Expr::Await(value) => {
                 match self.flags.await_scope {
                     AwaitScope::OutsideAsyncFunction => {
@@ -1727,6 +1720,18 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // Restore the full expression's position for traceback caret range
                 self.code.set_location(expr_loc.position, None);
                 self.code.emit(Opcode::Await)?;
+            }
+
+            Expr::Yield(value) => {
+                self.compile_expr(value)?;
+                self.code.set_location(expr_loc.position, None);
+                self.code.emit_u8(Opcode::Yield, YIELD_VALUE)?;
+            }
+
+            Expr::YieldFrom(value) => {
+                self.compile_expr(value)?;
+                self.code.set_location(expr_loc.position, None);
+                self.code.emit_u8(Opcode::Yield, YIELD_FROM)?;
             }
 
             Expr::Slice { lower, upper, step } => {

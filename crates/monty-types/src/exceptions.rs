@@ -265,10 +265,12 @@ pub enum ExcType {
     /// The base of every ordinary exception; also the `Default`.
     #[default]
     Exception = 0,
+
     /// System exit exceptions
     BaseException = 1,
     SystemExit = 2,
     KeyboardInterrupt = 3,
+
     // --- ArithmeticError hierarchy ---
     /// Intermediate class for arithmetic errors.
     ArithmeticError = 4,
@@ -276,6 +278,7 @@ pub enum ExcType {
     OverflowError = 5,
     /// Subclass of ArithmeticError.
     ZeroDivisionError = 6,
+
     // --- LookupError hierarchy ---
     /// Intermediate class for lookup errors.
     LookupError = 7,
@@ -283,6 +286,7 @@ pub enum ExcType {
     IndexError = 8,
     /// Subclass of LookupError.
     KeyError = 9,
+
     // --- RuntimeError hierarchy ---
     /// Intermediate class for runtime errors.
     RuntimeError = 10,
@@ -290,14 +294,17 @@ pub enum ExcType {
     NotImplementedError = 11,
     /// Subclass of RuntimeError.
     RecursionError = 12,
+
     // --- AttributeError hierarchy ---
     AttributeError = 13,
     /// Subclass of AttributeError (from dataclasses module).
     FrozenInstanceError = 14,
+
     // --- NameError hierarchy ---
     NameError = 15,
     /// Subclass of NameError - for accessing local variable before assignment.
     UnboundLocalError = 16,
+
     // --- ValueError hierarchy ---
     ValueError = 17,
     /// Subclass of ValueError - for encoding/decoding errors.
@@ -311,11 +318,13 @@ pub enum ExcType {
     /// Subclass of ValueError for invalid TOML in `tomllib.loads()` / `tomllib.load()`.
     #[strum(serialize = "tomllib.TOMLDecodeError")]
     TomlDecodeError = 21,
+
     // --- ImportError hierarchy ---
     /// Import-related errors (module not found, name not in module).
     ImportError = 22,
     /// Subclass of ImportError - for when a module cannot be found.
     ModuleNotFoundError = 23,
+
     // --- OSError hierarchy ---
     /// OS-related errors (file not found, permission denied, etc.)
     OSError = 24,
@@ -352,6 +361,7 @@ pub enum ExcType {
     StopIteration = 34,
     SyntaxError = 35,
     TypeError = 36,
+
     // --- Module-specific exception types ---
 
     // --- re module ---
@@ -366,12 +376,14 @@ pub enum ExcType {
     /// representations into the required attributes.
     #[strum(serialize = "re.PatternError")]
     RePatternError = 37,
+
     // --- binascii module ---
     /// `binascii.Error` - raised by the `base64` codecs for malformed input.
     ///
     /// A `ValueError` subclass in CPython, so `except ValueError:` catches it.
     #[strum(serialize = "binascii.Error")]
     BinasciiError = 38,
+
     /// `binascii.Incomplete` - a direct `Exception` subclass, not a `ValueError`.
     ///
     /// Nothing raises it: the `a2b_hqx` family it belonged to left CPython in
@@ -379,12 +391,14 @@ pub enum ExcType {
     /// older code. Monty exposes it for the same reason.
     #[strum(serialize = "binascii.Incomplete")]
     BinasciiIncomplete = 39,
+
     // --- statistics module ---
     /// `statistics.StatisticsError` - raised for empty or too-small data sets.
     ///
     /// A `ValueError` subclass in CPython, so `except ValueError:` catches it.
     #[strum(serialize = "statistics.StatisticsError")]
     StatisticsError = 40,
+
     // --- csv module ---
     /// `csv.Error` - raised by the `csv` readers and writers for malformed data
     /// and unknown dialect names.
@@ -392,6 +406,7 @@ pub enum ExcType {
     /// A direct `Exception` subclass, named `_csv.Error` as in CPython.
     #[strum(serialize = "_csv.Error")]
     CsvError = 41,
+
     // --- decimal module ---
     // CPython's decimal signals form a multiple-inheritance hierarchy under
     // `ArithmeticError`; the interpreter's type table records each one's bases.
