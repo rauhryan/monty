@@ -335,7 +335,7 @@ fn request_from_component(request: Request) -> Result<pb::ClientRequest, String>
             cwd: request.cwd,
             async_functions: Vec::new().into(),
             stream_async_calls: false,
-            resolve_type_check_imports: false,
+            resolve_type_check_imports: request.resolve_type_check_imports,
         }),
         Request::ResumeCall(request) => pb::client_request::Kind::ResumeCall(pb::ResumeCall {
             call_id: request.call_id,

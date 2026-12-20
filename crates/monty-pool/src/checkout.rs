@@ -268,10 +268,12 @@ pub enum MountSpecMode {
     Overlay,
 }
 
-/// Trace options for a feed, restore, or dump.
+/// Options for a feed, restore, or dump.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct TurnOptions {
+    /// The caller can serve module files during type checking of this feed.
+    pub resolve_type_check_imports: bool,
     /// The span active when the caller starts the operation. Feed and restore
     /// propagate the turn's parent to the server. Dump uses it for its local API span.
     /// Execution does not depend on this value.
@@ -1186,7 +1188,7 @@ impl Checkout {
                 cwd,
                 async_functions: self.async_functions.clone().unwrap_or_default().into(),
                 stream_async_calls: self.feed_handler.is_some(),
-                resolve_type_check_imports: self.feed_mounts.is_some(),
+                resolve_type_check_imports: options.resolve_type_check_imports || self.feed_mounts.is_some(),
             }),
             options,
         );

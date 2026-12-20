@@ -120,7 +120,8 @@ export interface FeedOptions {
    * against it before reaching a mount or the `os` handler.
    */
   cwd?: string
-  /** Handler for OS calls not covered by mounts. */
+  /** Handles OS calls and serves module files for imports and type checking via `Path.read_text`.
+   *  For module files, returning `NOT_HANDLED` falls back to the feed's mounts. */
   os?: OsCallback
   /** Skip type checking for this feed even when the session enables it. */
   skipTypeCheck?: boolean
@@ -147,7 +148,7 @@ export interface FeedStartOptions {
   /** Switches the sandbox's working directory before the feed, as in
    *  [`FeedOptions.cwd`]; a dump taken mid-feed carries it. */
   cwd?: string
-  /** Handler for OS calls not covered by mounts. Consulted only by
+  /** Handles OS calls and module file reads as in [`FeedOptions.os`]. Consulted only by
    *  `resumeAuto()` — `feedStart` always surfaces OS calls as snapshots. */
   os?: OsCallback
   /** Skip type checking for this feed even when the session enables it. */
@@ -263,6 +264,7 @@ export class MontySession {
       {
         cwd: options.cwd,
         skipTypeCheck: options.skipTypeCheck ?? false,
+        resolveTypeCheckImports: options.os !== undefined,
         asyncFunctions: asyncFunctionNames(options.externalLookup),
         // the native checkout keeps it for this feed's later turns and drops it with the session
         onStreamedCall,
@@ -343,6 +345,7 @@ export class MontySession {
       {
         cwd: options.cwd,
         skipTypeCheck: options.skipTypeCheck ?? false,
+        resolveTypeCheckImports: options.os !== undefined,
         // no `asyncFunctions`: every call suspends, so each reaches a snapshot
         traceparent: captureTraceparent(),
       },

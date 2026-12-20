@@ -326,6 +326,8 @@ interface worker {
         /// The arena every input indexes.
         values: arena,
         skip-type-check: bool,
+        /// The host can serve module files during type checking.
+        resolve-type-check-imports: bool,
         /// Absolute virtual working directory to switch the session to; empty
         /// keeps its current one (`/` until a feed or `os.chdir` changes it).
         cwd: string,

@@ -421,8 +421,9 @@ Answer with a dict of [`ModuleStub`](../api/rust/monty-types.md#modulestub) name
 using `None` for a host module without a stub, omitting unserved names, or returning `NotHandled` if none are served.
 The pool and worker enforce the [import-stub storage budget](../resource-limits.md#import-stubs).
 The session retains these stubs in its dumps.
-For a type-checked feed with mounts, `import_stubs` can instead ask for one module by name and search path (`OsFunctionCall::ImportTypeFile`).
-Read [`ImportArgs::candidates_with_stubs(true)`](../api/rust/monty-types.md#importargs) in order through [`Checkout::read_from_mounts`](../api/rust/monty-pool.md#checkout).
+For a type-checked feed with mounts, `import_stubs` can also ask for one module by name and search path (`OsFunctionCall::ImportTypeFile`).
+To serve files without a mount, set `TurnOptions::resolve_type_check_imports` to `true` on `feed_with`.
+Read [`ImportArgs::candidates_with_stubs(true)`](../api/rust/monty-types.md#importargs) in order from your virtual files or through [`Checkout::read_from_mounts`](../api/rust/monty-pool.md#checkout).
 Answer with the first `ModuleFile`, the first read `Error`, or `NotFound` if all candidates miss.
 
 [`FunctionCall`](../api/rust/monty.md#functioncall), [`OsCall`](../api/rust/monty.md#oscall), [`NameLookup`](../api/rust/monty.md#namelookup) and [`ResolveFutures`](../api/rust/monty.md#resolvefutures) expose `abort`, which raises a host-supplied

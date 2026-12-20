@@ -183,12 +183,15 @@ the checker enforces them.
 ## Imports from mounted files
 
 A type-checked feed with a mount resolves static imports through the [normal import search](filesystem.md#importing-modules).
+In JavaScript, an `os` callback can also supply files on the first checked feed, including in Wasm without a mount.
+The checker may request files for imports that execution never reaches.
+Serve only approved virtual paths and expect a second read when the runtime imports a checked source file.
 In each search directory, the checker looks for a package before a module, preferring `.pyi` to `.py` for each.
 A stub-only module can resolve for type checking but still fail to import at runtime: Monty never runs a `.pyi` file.
 The checker does not report diagnostics for the bodies of imported modules, and host modules take precedence even without stubs.
 
 If the checker uses `.py` source, a different path or source at the first runtime load ends the feed with a `RuntimeError`.
-To retry, submit a new feed containing the import with the mount attached so the checker can read the current file.
+To retry, submit a new feed containing the import with the same mount or callback so the checker can read the current file.
 Later checks reuse loaded source, mounted stubs, and sources read only for type checking, including after restoring a snapshot.
 See [the file-module limitations](limitations/modules.md#modules-from-files) for imports that depend on runtime state.
 
@@ -284,8 +287,7 @@ the flag is `--type-check-format`.
 - **Code compiled at runtime is not checked.** `eval()` and `exec()` compile their source strings inside the sandbox,
     where no checker runs.
     See [`limitations/eval_exec.md`](limitations/eval_exec.md).
-- **Passing the type check does not mean the code runs.** Parser-rejected constructs (`del`, async generator expressions) are not
-    modelled.
+- **Passing the type check does not mean the code runs.**
     Modules the stubs need, such as `abc` and `collections.abc`, resolve during checking, then raise
     `ModuleNotFoundError` at runtime.
     Other stub dependencies are omitted, so types imported from them can resolve to `Unknown`.

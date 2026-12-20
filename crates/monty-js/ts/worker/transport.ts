@@ -157,6 +157,7 @@ export class WorkerTransport {
     options: {
       cwd?: string
       skipTypeCheck: boolean
+      resolveTypeCheckImports?: boolean
       onStreamedCall?: (callId: number, parent?: string | null) => void
     },
     onPrint: OnPrint,
@@ -180,6 +181,7 @@ export class WorkerTransport {
           inputs: named,
           values: encoder.finish(),
           skipTypeCheck: options.skipTypeCheck,
+          resolveTypeCheckImports: options.resolveTypeCheckImports ?? false,
           cwd,
         },
       },

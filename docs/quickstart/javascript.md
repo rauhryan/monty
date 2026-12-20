@@ -306,6 +306,8 @@ console.log(await session.feedRun('fetch_data()', { externalLookup: { fetch_data
 ```
 
 `ExternalModule.stubs` supplies a module's `.pyi` source, fetched at its first type-checked import.
+For files served through an `os` callback, the checker requests `.pyi` or `.py` files through `Path.read_text` before execution.
+This works on native and Wasm workers without a filesystem mount.
 See [type checking](../type-checking.md#declaring-what-the-host-provides).
 
 Omitted `maxMemory` / `maxFeedDurationSecs` means unlimited.
