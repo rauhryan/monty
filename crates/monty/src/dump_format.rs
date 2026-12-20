@@ -63,9 +63,9 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 65;
+pub const DUMP_VERSION: u16 = 66;
 
-/// Pre-release bytecode was renumbered to align with upstream.
+/// Format 65 can contain references to the retired private queue functions.
 pub const MIN_SUPPORTED_DUMP_VERSION: u16 = DUMP_VERSION;
 
 // The supported range must be non-empty, and must exclude zero

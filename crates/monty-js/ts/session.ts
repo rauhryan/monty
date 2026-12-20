@@ -69,9 +69,9 @@ import {
 import { CollectString, CollectStreams } from './print.js'
 
 /**
- * Sentinel an `os` callback returns to decline a call: the sandbox then
- * raises the call's default exception (e.g. `PermissionError` for
- * filesystem access), exactly as if no callback existed.
+ * Return this from an `os` callback to decline a call.
+ * For module files, Monty then tries the feed's mounts.
+ * Other calls raise their default exception, such as `PermissionError` for filesystem access.
  */
 export const NOT_HANDLED: unique symbol = Symbol('NOT_HANDLED')
 
@@ -79,8 +79,10 @@ export const NOT_HANDLED: unique symbol = Symbol('NOT_HANDLED')
 export type ExternalFunction = (...args: never[]) => unknown
 
 /**
- * Handler for OS calls (e.g. `Path.read_text`, `os.getenv`) that no mount
- * covered. Return a value, a promise, or [`NOT_HANDLED`].
+ * Handles OS calls such as `Path.read_text` and `os.getenv`.
+ * Module file reads during type checking and execution call this handler before
+ * trying mounts. For other calls, mounts take precedence.
+ * Return a value, a promise, or [`NOT_HANDLED`].
  */
 export type OsCallback = (name: string, args: unknown[], kwargs: Record<string, unknown>) => unknown
 
@@ -120,7 +122,8 @@ export interface FeedOptions {
    * against it before reaching a mount or the `os` handler.
    */
   cwd?: string
-  /** Handler for OS calls not covered by mounts. */
+  /** Handles OS calls and serves module files for imports and type checking via `Path.read_text`.
+   *  For module files, returning `NOT_HANDLED` falls back to the feed's mounts. */
   os?: OsCallback
   /** Skip type checking for this feed even when the session enables it. */
   skipTypeCheck?: boolean
@@ -147,7 +150,7 @@ export interface FeedStartOptions {
   /** Switches the sandbox's working directory before the feed, as in
    *  [`FeedOptions.cwd`]; a dump taken mid-feed carries it. */
   cwd?: string
-  /** Handler for OS calls not covered by mounts. Consulted only by
+  /** Handles OS calls and module file reads as in [`FeedOptions.os`]. Consulted only by
    *  `resumeAuto()` — `feedStart` always surfaces OS calls as snapshots. */
   os?: OsCallback
   /** Skip type checking for this feed even when the session enables it. */
@@ -263,6 +266,7 @@ export class MontySession {
       {
         cwd: options.cwd,
         skipTypeCheck: options.skipTypeCheck ?? false,
+        resolveTypeCheckImports: options.os !== undefined,
         asyncFunctions: asyncFunctionNames(options.externalLookup),
         // the native checkout keeps it for this feed's later turns and drops it with the session
         onStreamedCall,
@@ -343,6 +347,7 @@ export class MontySession {
       {
         cwd: options.cwd,
         skipTypeCheck: options.skipTypeCheck ?? false,
+        resolveTypeCheckImports: options.os !== undefined,
         // no `asyncFunctions`: every call suspends, so each reaches a snapshot
         traceparent: captureTraceparent(),
       },

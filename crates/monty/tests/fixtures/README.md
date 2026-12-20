@@ -17,6 +17,11 @@ Commit `e2e5d285` retained the v16 fixture from `534cb25d` as `dump_v16_main.bin
 The frozen v40 snapshots and v50 type fixture now test rejection before payload decoding.
 Commit `4f5393e4` produced `types_v50.bin` with `TYPES_FIXTURE_STATE` and `TYPES_FIXTURE_CALL`.
 
+The Wasm worker from [`444dbeeb`](https://github.com/rauhryan/monty/actions/runs/50624059912) produced `queue_v65.bin`.
+It holds aliases of all three private queue functions and a put blocked on a full queue.
+On that build, replying to host call 1 releases the reader and returns `["first", "second"]`.
+The current loader rejects the snapshot before decoding the retired functions.
+
 See [the dump format](../../src/dump_format.rs) for the writer version and minimum supported version.
 The suite checks older and future version headers without storing a file for each version.
 Never regenerate historical files with the current serializer.
@@ -25,6 +30,7 @@ Never regenerate historical files with the current serializer.
 
 ```text
 3ef060e2943c2a4c07bae6f341e165d93663fcd140bd21be569a75d73a047051  anyio_scope_v35.bin
+006a0a54d149cb93d4d603991f2e018daadbc921af0b629afb2c48b2d5ba276d  queue_v65.bin
 f0df832381e7cd775e42a11b105bdacdeb95e633535a0657176e1ea70b09edf2  calls_v18.bin
 59697b04dd7ac16102938284667d12a3634aa0c35acb0b1297d6beb76f47fd3c  dump_v14.bin
 2780f46b7efe38eed8b876e0ac69b22bdb3f1d0897a586857a5e06a4b67bf558  dump_v16.bin

@@ -15,19 +15,9 @@ fn ownership_queue_delivery_and_retention() {
     heap.with(&mut (program, tables, state), |heap, (program, tables, state)| {
         let mut vm = VM::new(state, tables, program, heap, PrintWriter::Disabled);
         let baseline = vm.heap.entry_count();
-        for capacity in [
-            Value::Int(0),
-            Value::Int(-1),
-            Value::Int(4_294_967_296),
-            Value::Bool(true),
-        ] {
-            vm.new_guest_queue(&capacity).unwrap_err().drop_with(&mut vm);
-        }
-        let maximum = vm.new_guest_queue(&Value::Int(4_294_967_295)).unwrap();
-        maximum.drop_with(&mut vm);
         let task = TaskId::default();
         for _ in 0..32 {
-            let queue = vm.new_guest_queue(&Value::Int(1)).unwrap();
+            let queue = vm.new_public_queue(&Value::Int(1)).unwrap();
             let Value::Ref(qid) = &queue else { unreachable!() };
             // A self-referencing value also points back to its owning queue.
             let cycle = vm.heap.allocate(HeapData::List(List::new(vec![])));
@@ -117,11 +107,10 @@ fn ownership_queue_delivery_and_retention() {
                 "no retained queue/waiter/value records before teardown"
             );
         }
-        eprintln!("queue: 32 put/get wake-cancel-delivery lifecycles; live heap returns to {baseline}");
     });
 }
 
-/// Count actual heap queue records, not a candidate-provided observation flag.
+/// Count queued values and waiters and report whether a reservation is active.
 fn queue_counts(vm: &VM<'_>, id: HeapId) -> (usize, usize, usize, bool) {
     let HeapData::ExternalFuture(f) = vm.heap.get(id) else {
         unreachable!()

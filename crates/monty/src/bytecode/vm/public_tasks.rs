@@ -3,7 +3,7 @@ use std::mem;
 
 use ahash::AHashSet;
 
-use super::{AwaitResult, VM};
+use super::{AwaitResult, VM, scheduler::error_delivery_bytes};
 use crate::{
     args::ArgValues,
     asyncio::{Awaiter, CallId, CoroutineState, ExternalFuture, ExternalFutureState, PublicTask, TaskId},
@@ -15,7 +15,7 @@ use crate::{
 };
 
 impl VM<'_> {
-    /// Admit independently of experimental scopes. The live scheduler owns the
+    /// Admit a task outside a task group. The live scheduler owns the
     /// outcome root even when the last guest handle is discarded.
     pub(crate) fn spawn_named_task(&mut self, value: &Value, name: String) -> RunResult<Value> {
         // drop-lint: ignore call std::result::Result<(asyncio::TaskId, heap::HeapId), exception_private::RunError> --
@@ -273,7 +273,7 @@ impl VM<'_> {
                 unreachable!()
             };
             let joins = future.public_task.as_ref().expect("public task").waiters.len();
-            let required = error.clone_allocation_size().saturating_mul(joins.saturating_add(1));
+            let required = error_delivery_bytes(error, joins.saturating_add(1), joins);
             if let Err(limit) = self.heap.tracker().check_allocation(required) {
                 result.drop_with(self);
                 return Err(limit.into());

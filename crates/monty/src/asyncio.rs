@@ -160,7 +160,7 @@ pub(crate) struct ExternalFuture {
     /// Lexical AnyIO scope carrier; no host-settleable registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_scope: Option<Box<CancelScope>>,
-    /// Shared storage for public queues and private queue tokens.
+    /// Storage for asyncio.Queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<Box<GuestQueue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,10 +257,8 @@ pub(crate) enum CancelScopeState {
 /// Bounded FIFO storage. Waiter IDs own references; reserved borrows a waiter.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct GuestQueue {
-    pub capacity: usize,
-    /// Public maxsize (including negative unbounded sizes); absent on private/old tokens.
-    #[serde(default)]
-    pub public_maxsize: Option<i64>,
+    /// Original maxsize, including negative values for an unbounded queue.
+    pub maxsize: i64,
     pub values: VecDeque<Value>,
     pub getters: VecDeque<HeapId>,
     pub putters: VecDeque<HeapId>,

@@ -24,9 +24,20 @@ use crate::{
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 enum TaskState {
     /// Queued or currently executing. `Err` must be raised before executing more bytecode.
-    Ready(RunResult<()>),
+    Ready(Result<(), Box<RunError>>),
     /// Owns an inc_ref on the awaitable; its awaiter identifies the task to wake.
     Blocked(HeapId),
+}
+
+// Every scheduler table bucket reserves this space, even when no task has a queued error.
+const _: () = assert!(size_of::<TaskState>() <= 2 * size_of::<usize>());
+
+/// Clones retain their payload allocations. Only failed wakeups also box the inline error.
+pub(super) fn error_delivery_bytes(error: &RunError, copies: usize, queued: usize) -> usize {
+    error
+        .clone_allocation_size()
+        .saturating_mul(copies)
+        .saturating_add(queued.saturating_mul(size_of::<RunError>()))
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for TaskState {
@@ -57,6 +68,7 @@ pub(crate) struct Task {
     pub coroutine_id: Option<HeapId>,
     /// Result recipient, owning an inc_ref for a gather. An already-settled gather
     /// discards the result. The main task has no awaiter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiter: Option<Awaiter>,
     /// Owned child outcome and scope roots. Removed on delivery or drain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,7 +92,7 @@ pub(crate) struct Task {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gather_errors: Vec<Value>,
     /// The queued error came through gather and is not consumed until activation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pending_gather_error: GatherErrorDelivery,
     /// Owned opaque identity; handles keep their own clone after scope exit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +140,7 @@ pub(crate) struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_parent_frame: Option<usize>,
     /// Transferred descendants retain the established normal-wait contract.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cleanup_transferred: CleanupLifetime,
     /// Borrowed direct external gather slots and their admitting frames.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -340,12 +352,14 @@ pub(crate) struct SerializedTaskFrame {
     pub exception_stack_base: usize,
     /// Caller's bytecode offset at the call site (for tracebacks). See
     /// `CallFrame.call_offset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_offset: Option<u32>,
     /// Whether this frame is a class `__init__` or an imported module body (see `CallFrame.is_initializer`).
     pub is_initializer: bool,
     #[serde(default, skip_serializing_if = "is_value_result")]
     pub result: FrameResult,
     /// Frame namespace, owning its dict references (see `CallFrame.namespace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<Box<FrameNamespace>>,
     /// Persisted synchronous generator activation, when this frame drives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +367,11 @@ pub(crate) struct SerializedTaskFrame {
     /// The `from ... import` in progress, if the frame parked inside one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_from_module: Option<StringId>,
+}
+
+/// Keep the common gather and cleanup states implicit in each suspended task.
+fn is_default<T: Default + PartialEq>(state: &T) -> bool {
+    *state == T::default()
 }
 
 /// Only descriptor continuations need to record a nonstandard return action.
@@ -848,7 +867,7 @@ impl Scheduler {
     pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut HeapReader<'_>) {
         let task = self.get_task_mut(task_id);
         debug_assert!(matches!(task.state, TaskState::Blocked(_)));
-        let old_state = mem::replace(&mut task.state, TaskState::Ready(result));
+        let old_state = mem::replace(&mut task.state, TaskState::Ready(result.map_err(Box::new)));
         old_state.drop_with(heap);
         self.ready_queue.push_back(task_id);
     }
@@ -856,7 +875,7 @@ impl Scheduler {
     /// Takes the selected task's resume result exactly once, before executing its context.
     pub fn take_resume_result(&mut self, task_id: TaskId) -> RunResult<()> {
         match &mut self.get_task_mut(task_id).state {
-            TaskState::Ready(result) => mem::replace(result, Ok(())),
+            TaskState::Ready(result) => mem::replace(result, Ok(())).map_err(|error| *error),
             TaskState::Blocked(_) => panic!("cannot resume a blocked task"),
         }
     }

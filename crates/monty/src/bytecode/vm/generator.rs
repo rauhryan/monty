@@ -245,7 +245,7 @@ impl VM<'_> {
         self.activate_generator_route(generator, input, default, throwing, false, GeneratorReturn::Next)
     }
 
-    /// Explicit experiment entry; ordinary send/throw/await retain their semantics.
+    /// Run the generator and its delegates on the current task for the private `_native1` bridge.
     pub(super) fn activate_native_generator(&mut self, generator: Value) -> RunResult<()> {
         self.activate_generator_route(generator, Value::None, None, false, false, GeneratorReturn::Native)
     }

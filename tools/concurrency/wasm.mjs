@@ -77,7 +77,7 @@ function dispatch(request) {
   return result.events[0]
 }
 function feed(code, inputs = [], nodes = []) {
-  return dispatch({tag:'feed', val:{code, inputs, values:{nodes}, skipTypeCheck:true, cwd:''}})
+  return dispatch({tag:'feed', val:{code, inputs, values:{nodes}, skipTypeCheck:true, resolveTypeCheckImports:false, cwd:''}})
 }
 function resume(event, batch) {
   if (batch.ack) {

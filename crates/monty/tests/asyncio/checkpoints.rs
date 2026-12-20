@@ -284,7 +284,7 @@ asyncio.run(main())
     }
 }
 
-/// Cancelling a restored private waiter must leave the next consumer and its queue intact.
+/// Cancelling a restored queue waiter must leave the next consumer and its queue intact.
 /// A handle from the drained scope cannot be reused after the same owner reopens it.
 #[test]
 fn restored_scope_cancellation_preserves_queue_order_and_scope_identity() {
@@ -294,13 +294,13 @@ import asyncio
 
 async def consumer(q, name):
     try:
-        return await asyncio._queue_get(q)
+        return await q.get()
     finally:
         log.append(name)
 
 async def main():
     asyncio._scope()
-    q = asyncio._queue(1)
+    q = asyncio.Queue(1)
     a = asyncio._spawn(consumer(q, 'a'))
     b = asyncio._spawn(consumer(q, 'b'))
     await exchange('waiters')
@@ -311,7 +311,7 @@ async def main():
         pass
     else:
         assert False
-    await asyncio._queue_put(q, 'one')
+    await q.put('one')
     assert await b == 'one'
     assert await asyncio._drain() == []
     assert log == ['a', 'b']
@@ -344,21 +344,21 @@ async def fail():
     raise ValueError('child')
 
 async def main():
-    q = asyncio._queue(1)
-    await asyncio._queue_put(q, 'first')
-    get = asyncio._queue_get(q)
+    q = asyncio.Queue(1)
+    await q.put('first')
+    get = q.get()
     assert await get == 'first'
-    await asyncio._queue_put(q, 'second')
+    await q.put('second')
     asyncio._scope()
     child = asyncio._spawn(fail())
     await exchange('park')
     try:
         await get
-    except ValueError as exc:
-        assert str(exc) == 'queue operations may only be awaited once'
+    except RuntimeError as exc:
+        assert str(exc) == 'cannot reuse already awaited coroutine'
     else:
         assert False
-    assert await asyncio._queue_get(q) == 'second'
+    assert await q.get() == 'second'
     for _ in range(2):
         try:
             await child

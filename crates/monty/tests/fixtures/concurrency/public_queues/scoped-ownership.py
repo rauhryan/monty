@@ -4,19 +4,19 @@ import asyncio
 async def blocked(q, value, put):
     try:
         if put:
-            await asyncio._queue_put(q, value)
+            await q.put(value)
         else:
-            await asyncio._queue_get(q)
+            await q.get()
     finally:
         await exchange('cleanup')
 
 
 async def parent():
-    q = asyncio._queue(1)
-    empty = asyncio._queue(1)
+    q = asyncio.Queue(1)
+    empty = asyncio.Queue(1)
     cycle = [q, empty]
     cycle.append(cycle)
-    await asyncio._queue_put(q, cycle)
+    await q.put(cycle)
     async with Scope() as scope:
         scope.spawn(blocked(q, cycle, True))
         scope.spawn(blocked(empty, cycle, False))
@@ -24,7 +24,7 @@ async def parent():
             await exchange('body')
         except asyncio.CancelledError:
             pass
-    assert await asyncio._queue_get(q) is cycle
+    assert await q.get() is cycle
     q = empty = cycle = scope = None
     await exchange('parent-cleanup')
 

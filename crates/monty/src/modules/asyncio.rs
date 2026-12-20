@@ -40,7 +40,7 @@ use crate::{
 };
 
 /// Async Functions.
-#[monty_macros::explicit_discriminants(checksum = 0xfabd_a6a0_02ac_4684)]
+#[monty_macros::explicit_discriminants(checksum = 0xdaf0_cb63_7de1_fbfe)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum AsyncioFunctions {
@@ -60,9 +60,7 @@ pub(crate) enum AsyncioFunctions {
     NativeScope = 12,
     NativeCancel = 13,
     NativeDrain = 14,
-    NativeQueue = 15,
-    NativeQueuePut = 16,
-    NativeQueueGet = 17,
+    // Codes 15–17 belonged to the retired private queue functions.
     Queue = 18,
     QueuePut = 19,
     QueueGet = 20,
@@ -148,9 +146,6 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::NativeSpawn, AsyncioFunctions::NativeSpawn),
         (StaticStrings::NativeCancel, AsyncioFunctions::NativeCancel),
         (StaticStrings::NativeDrain, AsyncioFunctions::NativeDrain),
-        (StaticStrings::NativeQueue, AsyncioFunctions::NativeQueue),
-        (StaticStrings::NativeQueuePut, AsyncioFunctions::NativeQueuePut),
-        (StaticStrings::NativeQueueGet, AsyncioFunctions::NativeQueueGet),
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Asyncio(function)), vm);
     }
@@ -163,41 +158,25 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
             defer_drop!(maxsize, vm);
             vm.new_public_queue(maxsize).map(CallResult::Value)
         }
-        AsyncioFunctions::QueuePut
-        | AsyncioFunctions::QueueGet
-        | AsyncioFunctions::QueueJoin
-        | AsyncioFunctions::NativeQueueGet
-        | AsyncioFunctions::NativeQueuePut => {
-            let (queue, item) = match functions {
-                AsyncioFunctions::QueuePut => {
-                    let QueuePutArgs { queue, item } = QueuePutArgs::from_args(args, vm)?;
-                    (queue, Some(item))
-                }
-                AsyncioFunctions::NativeQueuePut => {
-                    let (queue, item) = args.get_two_args("_queue_put", vm.heap)?;
-                    (queue, Some(item))
-                }
-                AsyncioFunctions::QueueGet => (args.get_one_arg("get", vm.heap)?, None),
-                AsyncioFunctions::QueueJoin => (args.get_one_arg("join", vm.heap)?, None),
-                _ => (args.get_one_arg("_queue_get", vm.heap)?, None),
-            };
+        AsyncioFunctions::QueuePut => {
+            let QueuePutArgs { queue, item } = QueuePutArgs::from_args(args, vm)?;
             defer_drop!(queue, vm);
             defer_drop!(item, vm);
-            let operation = if functions == AsyncioFunctions::QueueJoin {
+            let operation = vm.new_queue_operation(queue, Some(item))?;
+            vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
+                .map(CallResult::Value)
+        }
+        AsyncioFunctions::QueueGet | AsyncioFunctions::QueueJoin => {
+            let join = functions == AsyncioFunctions::QueueJoin;
+            let queue = args.get_one_arg(if join { "join" } else { "get" }, vm.heap)?;
+            defer_drop!(queue, vm);
+            let operation = if join {
                 vm.new_queue_join(queue)?
             } else {
-                vm.new_queue_operation(queue, item.as_ref())?
+                vm.new_queue_operation(queue, None)?
             };
-            // Private operations are single-await handles. Public methods return ordinary coroutines.
-            if matches!(
-                functions,
-                AsyncioFunctions::NativeQueueGet | AsyncioFunctions::NativeQueuePut
-            ) {
-                Ok(CallResult::Value(operation))
-            } else {
-                vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
-                    .map(CallResult::Value)
-            }
+            vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
+                .map(CallResult::Value)
         }
         AsyncioFunctions::QueueTaskDone => {
             let queue = args.get_one_arg("task_done", vm.heap)?;
@@ -223,7 +202,7 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
                     Value::Int(i64::try_from(queue.values.len()).expect("queue length fits i64"))
                 }
                 AsyncioFunctions::QueueEmpty => Value::Bool(queue.values.is_empty()),
-                _ => Value::Bool(queue.capacity > 0 && queue.values.len() >= queue.capacity),
+                _ => Value::Bool(queue.is_full()),
             }))
         }
 
@@ -267,11 +246,6 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
         AsyncioFunctions::Gather => gather(vm, args).map(CallResult::Value),
         AsyncioFunctions::Run => run(vm.heap, args),
         AsyncioFunctions::Sleep => sleep(vm, args),
-        AsyncioFunctions::NativeQueue => {
-            let capacity = args.get_one_arg("_queue", vm.heap)?;
-            defer_drop!(capacity, vm);
-            vm.new_guest_queue(capacity).map(CallResult::Value)
-        }
         AsyncioFunctions::NativeScope => {
             args.check_zero_args("_scope", vm.heap)?;
             vm.open_child_scope().map(|()| CallResult::Value(Value::None))

@@ -65,7 +65,13 @@ pub const IMPORT_STAR_LOAD: u8 = 1;
 /// namespace (locals dict, globals dict or a global slot).
 pub const IMPORT_STAR_BIND: u8 = 2;
 
-/// Encodes an optional fused comparison into the `Assert`/`AssertFailed`
+/// `Yield` mode: `[value] -> [sent]`, suspending the generator with `value`.
+pub const YIELD_VALUE: u8 = 0;
+
+/// `Yield` mode: `[delegate] -> [result]`. The VM forwards sent values directly to the delegate.
+pub const YIELD_FROM: u8 = 1;
+
+/// Encodes an optional comparison operator into the `Assert`/`AssertFailed`
 /// flags operand: `ASSERT_CMP_FLAG | as_operand` when present, `0` when not.
 pub fn assert_flags(cmp_op: Option<CmpOperator>) -> u8 {
     cmp_op.map_or(0, |op| ASSERT_CMP_FLAG | op.as_operand())
@@ -622,7 +628,8 @@ pub enum Opcode {
     /// `IMPORT_STAR_LOAD` or `IMPORT_STAR_BIND`); see `Compiler::compile_import_star`
     /// for the loop the three modes form.
     ImportStar = 131,
-    /// Suspend the active generator. Mode 0: yield; mode 1: yield from.
+    /// Suspends the running generator. Operand: u8 mode, `YIELD_VALUE` or
+    /// `YIELD_FROM`. See `VM::delegate_generator` for delegation.
     Yield = 132,
     /// `del obj[index]`: pop index and object.
     DeleteSubscr = 133,
@@ -759,9 +766,7 @@ impl Opcode {
             | Self::WithExit
             | Self::WithExceptStart
             | Self::BuildCell => OperandShape::None,
-            Self::HostContext
-            | Self::Yield
-            | Self::LoadLocal
+            Self::LoadLocal
             | Self::StoreLocal
             | Self::DeleteLocal
             | Self::FormatValue
@@ -781,7 +786,9 @@ impl Opcode {
             | Self::MatchAttr
             | Self::SinkTop
             | Self::SelectMetaclass
-            | Self::ImportStar => OperandShape::U8,
+            | Self::ImportStar
+            | Self::Yield
+            | Self::HostContext => OperandShape::U8,
             Self::LoadSmallInt => OperandShape::I8,
             Self::LoadModule
             | Self::LoadLazyImport
@@ -1033,7 +1040,6 @@ impl Opcode {
             (LoadSmallInt, Operand::I8(_)) => 1,
 
             // === Fixed-effect, U8 operand ===
-            (Yield, Operand::U8(_)) => 0,
             (LoadLocal, Operand::U8(_)) => 1,
             (StoreLocal, Operand::U8(_)) => -1,
             (DeleteLocal, Operand::U8(_)) | (DeleteLocalW, Operand::U16U8(..)) => 0,
@@ -1069,10 +1075,13 @@ impl Opcode {
                 }
             }
 
+            // Both modes replace one operand with a sent value or the delegate's result.
+            (Yield, Operand::U8(_)) => 0,
+            (HostContext, Operand::U8(mode)) => i32::from(mode != 1),
+
             // === Fixed-effect, no operand (context managers) ===
             // `BeforeWith` pushes the `__enter__` result on top of the existing ctx.
             (BeforeWith, Operand::None) => 1,
-            (HostContext, Operand::U8(mode)) => i32::from(mode != 1),
             // `WithExit` pops ctx and pushes the `__exit__` return value; compiler
             // emits a trailing `Pop` to discard.
             (WithExit, Operand::None) => 0,

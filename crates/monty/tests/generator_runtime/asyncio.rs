@@ -1373,33 +1373,56 @@ fn public_api_extensions_snapshot_ownership() {
 /// A rejected later argument must leave the original generator unstarted.
 #[test]
 fn gather_restores_delegated_generators() {
-    check_public_fixture_snapshots(
-        r"
-import asyncio
-import json
+    check_public_fixture_snapshots(include_str!(
+        "../fixtures/concurrency/api_extensions/generator_gather.py"
+    ));
+}
 
-def request(label):
-    return (yield exchange(label))
-
-def child(label):
-    result = yield from request(label)
-    return label + result
-
-async def main():
-    first = child('a')
-    try:
-        asyncio.gather(first, 42)
-    except TypeError:
-        pass
-    else:
-        assert False
-    results = await asyncio.gather(first, child('b'))
-    assert results == ['aok', 'bok']
-    return json.dumps('ok')
-
-asyncio.run(main())
-",
-    );
+/// Abandon and restore the running delegation chain both before cancellation
+/// and while cleanup owns the active exception and its external future.
+#[test]
+fn gather_generator_host_cancel_snapshot_ownership() {
+    let source = include_str!("../fixtures/concurrency/api_extensions/generator_host_cancel.py");
+    let mut repl = new_repl();
+    repl.feed_run(
+        source.strip_suffix("asyncio.run(main())\n").unwrap(),
+        vec![("exchange".into(), MontyObject::function("exchange", None))],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let baseline = repl.heap_entry_count();
+    let mut progress = repl
+        .feed_start("asyncio.run(main())", vec![], PrintWriter::Disabled)
+        .unwrap();
+    for (label, cancel) in [("body", Some("FIRST")), ("cleanup", Some("SECOND")), ("cleanup", None)] {
+        if let ReplProgress::FunctionCall(call) = progress {
+            assert_eq!(call.args.arg(0).unwrap().as_str(), Some(label));
+            progress = call.resume_pending(PrintWriter::Disabled).unwrap();
+        }
+        let restored = restore_after_disposal(progress, "bridge.py", baseline, COLLECT, label);
+        let pending = restored.into_resolve_futures().unwrap();
+        let [id] = *pending.pending_call_ids() else {
+            panic!("one pending {label}")
+        };
+        let results = if cancel.is_none() {
+            vec![(id, ExtFunctionResult::Return(MontyObject::string("ok")))]
+        } else {
+            vec![]
+        };
+        progress = pending
+            .resume_native(results, cancel.map(str::to_owned), PrintWriter::Disabled)
+            .unwrap();
+    }
+    let (mut repl, value) = progress.into_complete().unwrap();
+    repl.feed_run(
+        r#"assert outcome == {'status': 'cancelled', 'reason': 'FIRST', 'value': '"suppressed"', 'error': None, 'interrupted_error': None, 'value_export_error': None}
+outcome = None"#,
+        vec![("outcome".into(), value)],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
+    assert_eq!(repl.heap_entry_count(), baseline);
 }
 
 /// A collected external failure must not become a second error at group exit,

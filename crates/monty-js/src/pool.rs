@@ -260,6 +260,8 @@ pub struct NativeFeedOptions<'env> {
     pub cwd: Option<String>,
     /// Skip type checking for this feed even when the session enables it.
     pub skip_type_check: bool,
+    /// The feed has an OS handler that can serve module files during type checking.
+    pub resolve_type_check_imports: bool,
     /// `externalLookup` keys holding async functions, so a bare call to one
     /// starts without waiting; unset makes every call suspend, as `feedStart()`
     /// needs (see `Checkout::set_async_functions`).
@@ -652,11 +654,13 @@ impl NativeSession {
         let NativeFeedOptions {
             cwd,
             skip_type_check,
+            resolve_type_check_imports,
             async_functions,
             on_streamed_call,
             traceparent,
         } = options;
-        let turn = turn_options(traceparent.as_deref());
+        let mut turn = turn_options(traceparent.as_deref());
+        turn.resolve_type_check_imports = resolve_type_check_imports;
         let handler = on_streamed_call
             .map(|callback| self.streamed_call_handler(callback))
             .transpose()?;

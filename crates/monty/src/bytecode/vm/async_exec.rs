@@ -23,7 +23,7 @@ use crate::{
         GatherState, PendingChildren, TaskFuture, TaskFutureState, TaskGroupState, TaskId, UnawaitedWait,
         WaitCondition, WaitFuture, WaitFutureState, WaitPending,
     },
-    bytecode::vm::scheduler::{GatherErrorDelivery, SerializedTaskFrame},
+    bytecode::vm::scheduler::{GatherErrorDelivery, SerializedTaskFrame, error_delivery_bytes},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{
@@ -2161,6 +2161,7 @@ impl<'h> VM<'h> {
     /// wrapping that future also caches the error and wakes every waiter.
     fn reject_host_future(&mut self, call_id: u32, error: RunError) -> RunResult<()> {
         let mut copies = 2usize;
+        let mut queued = 1usize;
         if let Some(id) = self.scheduler.pending_external(CallId::new(call_id))
             && let HeapData::ExternalFuture(future) = self.heap.get(id)
             && let ExternalFutureState::Pending {
@@ -2168,9 +2169,10 @@ impl<'h> VM<'h> {
             } = &future.state
             && let HeapData::Task(handle) = self.heap.get(*task)
         {
-            copies = copies.saturating_add(1).saturating_add(handle.awaiters.len());
+            queued = handle.awaiters.len();
+            copies = copies.saturating_add(1).saturating_add(queued);
         }
-        let required = error.clone_allocation_size().saturating_mul(copies);
+        let required = error_delivery_bytes(&error, copies, queued);
         if let Err(limit) = self.heap.tracker().check_allocation(required) {
             error.drop_with(self);
             return Err(limit.into());

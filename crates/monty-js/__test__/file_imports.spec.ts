@@ -8,11 +8,11 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { ExternalModule, MontyRuntimeError, NOT_HANDLED } from '@pydantic/monty'
+import { ExternalModule, FunctionSnapshot, MontyRuntimeError, MontyTypingError, NOT_HANDLED } from '@pydantic/monty'
 import { MountDir } from '@pydantic/monty/node'
 import { setupPool } from './helpers.js'
 
-const { run } = setupPool()
+const { run, pool } = setupPool()
 
 /** A project directory mounted at `/proj`, removed once `body` finishes. */
 async function withProject(body: (mount: MountDir) => Promise<void>): Promise<void> {
@@ -45,6 +45,43 @@ test('the os handler serves module files', async () => {
     ['Path.read_text', '/served/__init__.py'],
     ['Path.read_text', '/served.py'],
   ])
+})
+
+test('a checked first feed imports a module through the os handler', async () => {
+  const os = (_name: string, args: unknown[]) => (args[0] === '/served.py' ? 'answer: int = 42\n' : NOT_HANDLED)
+  t.is(await run('import served\nserved.answer', { typeCheck: true, os }), 42)
+})
+
+test('a rejected call reads the stub without loading the executable module', async () => {
+  const reads: unknown[] = []
+  const os = (_name: string, args: unknown[]) => {
+    reads.push(args[0])
+    return args[0] === '/served.pyi' ? 'def double(value: int) -> int: ...\n' : NOT_HANDLED
+  }
+  const error = await t.throwsAsync(() => run("from served import double\ndouble('x')", { typeCheck: true, os }), {
+    instanceOf: MontyTypingError,
+  })
+  t.true(error.message.includes('invalid-argument-type'))
+  t.deepEqual(reads, ['/served/__init__.pyi', '/served/__init__.py', '/served.pyi'])
+})
+
+test('a checked first feed without an os handler reports an unresolved import', async () => {
+  const error = await t.throwsAsync(() => run('import served', { typeCheck: true }), { instanceOf: MontyTypingError })
+  t.true(error.message.includes('Cannot resolve imported module `served`'))
+})
+
+test('a checked feedStart rejects module source changed after type checking', async () => {
+  await using session = await pool().checkout({ typeCheck: true })
+  let reads = 0
+  const os = (_name: string, args: unknown[]) => (args[0] === '/served.py' ? `answer = ${++reads}\n` : NOT_HANDLED)
+  await t.throwsAsync(
+    async () => {
+      let step = await session.feedStart('import served\nserved.answer', { os })
+      while (step instanceof FunctionSnapshot) step = await step.resumeAuto()
+    },
+    { instanceOf: MontyRuntimeError, message: "RuntimeError: module 'served' changed after type checking" },
+  )
+  t.is(reads, 2)
 })
 
 test('the os handler sees normalized paths', async () => {

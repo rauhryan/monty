@@ -32,12 +32,23 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'wrong baseline state'):
             baseline.require_state(counts, {'equal': {'idle': True}})
 
+    def test_baseline_counts_only_active_scopes_and_queues_without_waiters(self):
+        scopes = [
+            {'cancel_scope': {'state': state, 'shield': True, 'cancel_called': True}}
+            for state in ('Created', 'Active', 'Exited')
+        ]
+        queue = {'values': [], 'getters': [], 'putters': [], 'joiners': [], 'reserved': None}
+        counts = baseline.census([*scopes, {'queue': queue}, {'queue': queue | {'joiners': [1]}}])
+        self.assertEqual(counts['active_shields'], 1)
+        self.assertEqual(counts['cancelled_scopes'], 1)
+        self.assertEqual(counts['empty_queues'], 1)
+
     def test_baseline_refuses_changed_producer_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'snapshots').mkdir()
             manifest = root / 'baseline.json'
-            for version in (65, 64, 40):
+            for version in (66, 65, 64, 40):
                 items = {}
                 for index in range(6):
                     path = root / 'snapshots' / f'{index}.bin'
@@ -45,7 +56,7 @@ class RunnerTests(unittest.TestCase):
                     items[str(index)] = {'file': str(path.relative_to(root)), 'sha256': run.digest(path)}
                 manifest.write_text(json.dumps({'schema': 1, 'format': version, 'snapshots': items}))
                 baseline.load_manifest(manifest)
-            manifest.write_text(json.dumps({'schema': 1, 'format': 66, 'snapshots': items}))
+            manifest.write_text(json.dumps({'schema': 1, 'format': 67, 'snapshots': items}))
             with self.assertRaisesRegex(ValueError, 'unsupported baseline manifest'):
                 baseline.load_manifest(manifest)
             manifest.write_text(json.dumps({'schema': 1, 'format': 62, 'snapshots': items}))
@@ -117,7 +128,7 @@ class RunnerTests(unittest.TestCase):
                     run.authenticate(path)
 
     def test_suite_inventory(self):
-        self.assertEqual(len(run.preflight()), 34)
+        self.assertEqual(len(run.preflight()), 36)
         cases = run.preflight('asynccontextmanager')
         self.assertEqual(len(cases), 7)
         self.assertEqual(sum(case['oracle_labels'] is not None for case in cases.values()), 6)

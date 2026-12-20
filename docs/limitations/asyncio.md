@@ -162,6 +162,15 @@ Repeated cancellation leaves those waits intact.
 The host must keep driving the run and answering cleanup requests.
 Discarding a [snapshot](../snapshots.md#what-restoring-does-and-does-not-carry) runs no Python cleanup.
 
+When cancellation interrupts exception matching, Monty abandons a pending `except` type expression once cleanup
+protection ends.
+Finishing that expression alone does not suppress the original exception.
+Handlers inside protected cleanup still handle errors normally.
+A handler whose matching starts after delivery can catch the cancellation.
+Context managers finish processing the result of `__exit__` or `__aexit__` before cancellation is delivered.
+A truthy result suppresses the original error, a false result keeps it and a new exception replaces it.
+Cancellation cannot preempt a blocking synchronous call or an exit method that never returns.
+
 If cancellation interrupts a propagating exception, the host receives a summary in `interrupted_error`.
 For example, if rollback raises while handling a payment error, the summary describes the rollback error and lists
 the payment error as its context.
@@ -372,6 +381,17 @@ gather holding an unretrieved exception is collected.
 In Monty that gather never ran, and no sandboxed code can write to stderr in any case — `print()` rejects its `file`
 argument.
 
+### Synchronous generators in `gather`
+
+Monty also accepts synchronous generators in `asyncio.gather`.
+A generator can return without yielding, delegate to another generator, or yield a native coroutine, external
+future or gather result.
+Other yielded values and arbitrary `__await__` objects are unsupported.
+Passing the same suspended generator twice, as in `asyncio.gather(g, g)`, raises
+`ValueError: generator already executing`.
+Use separate generators for independent calls.
+Host cancellation reaches these generators and respects [protected cleanup](#host-cancellation-and-protected-cleanup).
+
 ### Nesting `gather` inside `gather` is bounded by `max_memory`
 
 CPython nests gathers as deeply as memory allows, and the depth costs nothing beyond the futures themselves.
@@ -404,36 +424,11 @@ Queue operations never ask the host for a reply, and Monty does not detect deadl
 A snapshot taken at a host call can preserve a reservation, but queue operations alone do not suspend the run for
 the host.
 
-## Private experimental extensions
-
-The following extensions ship in the ordinary native and Wasm interpreters.
-Use the public Task, TaskGroup and Queue subsets for ordinary async code.
-
-### Synchronous generators in gather
-
-Use `async def` for coroutines and `def` with `yield` or `yield from` for manually driven generators.
-The former `from __monty_host__ import host_coroutines` directive raises `SyntaxError`.
-`asyncio.gather` accepts ordinary synchronous generators directly, as well as native coroutines, nested gathers and external futures.
-Each generator runs through the native continuation bridge: it may return without yielding, delegate to another generator, or yield a native coroutine, external future or gather result.
-Arbitrary yielded values and arbitrary `__await__` objects are unsupported; accepting a synchronous generator does not make general Python iteration an asyncio operation.
-Passing the same suspended generator object twice (for example, `c = legacy_generator()` followed by `asyncio.gather(c, c)`) raises `ValueError: generator already executing`.
-Unlike CPython asyncio, this bridge does not deduplicate repeated awaitables into shared result slots.
-Use distinct calls such as `asyncio.gather(*(read_file(path) for path in paths))`.
-Ordinary `next`, `send`, and `throw` retain their separate behavior.
-Host cancellation also reaches this entry, with the [protected cleanup behavior](#host-cancellation-and-protected-cleanup) above.
-Delivery can interrupt an unresolved original or cleanup error with the cancellation signal.
-Prospective `except` dispatch outside active cleanup may evaluate its type expression and match that signal.
-If matching began before cancellation, its active selector continuation is abandoned when cleanup protection ends and the signal is delivered.
-A selector return is not suppression of its caller’s error.
-Handlers inside active cleanup retain normal behavior; handlers after cancellation delivery may perform authored recovery.
-Required synchronous and async context exit calls finish their suppression bookkeeping before delivery: a false result retains the error, a true result suppresses it, and a raised exit error replaces it.
-This bookkeeping guarantee does not provide preemption of blocking synchronous I/O or nonterminating exit code.
-This does not implement cancellation counters, uncancel, or automatic exception-group typing.
-
-### Experimental owned children
+## Private child ownership operations
 
 `asyncio._scope()`, `_spawn(coroutine)`, `_cancel(handle)` and `_drain()` are private operations on the current scheduler task.
-One scope may be open per Rust task; nested scopes in the same task are rejected.
+Each task can open one scope at a time.
+Nesting scopes in the same task raises `ValueError`.
 `_spawn` returns an awaitable child handle; only its owning task and scope can join or cancel it.
 An explicit join delivers the result or exception, consuming the scope's error obligation only when the owner resumes.
 Unjoined ordinary child errors remain owned until `_drain()` returns them as exception objects, in spawn order.
@@ -454,20 +449,3 @@ Gathered cleanup continuations retain their protected replies across repeated ca
 `_drain()` returns ordinary gather failures that no waiter received before the explicit child errors.
 Their order follows settlement and lifetime transfer; explicit-child errors retain spawn order.
 New gathers are rejected after cancellation except within protected cleanup.
-
-### Experimental bounded queues
-
-`asyncio._queue(capacity)` creates an opaque token with no public attributes or methods.
-Capacity must be an integer from 1 through 4294967295.
-The constructor rejects booleans and nonpositive capacities.
-`asyncio._queue_put(queue, value)` and `asyncio._queue_get(queue)` return lazy, single-use awaitables.
-Wrap them in a coroutine before passing them to `gather`.
-[Public queue methods](#public-queue-subset) already return coroutines.
-
-Values and waiters are FIFO. Both immediate and blocked operations cooperate
-with the scheduler. Cancellation before delivery revokes the reservation,
-leaving the retrieved value in the queue and the pending put value outside it. There is no
-`join`, `task_done`, `shutdown`, timeout or nonblocking API. A program whose
-remaining tasks all wait on queues can deadlock; there is no timer or implicit
-producer. Checkpoints are available at external suspension boundaries, not
-at every queue await.
