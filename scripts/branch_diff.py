@@ -96,6 +96,7 @@ RULES: list[tuple[str, Category]] = [
     ('crates/monty-proto/proto/buf.yaml', OTHER),
     ('crates/monty-python/example.py', OTHER),
     ('crates/monty-python/exercise.py', OTHER),
+    ('crates/monty-refcount-lint/probes.rs', OTHER),
     ('crates/monty-typeshed/check.py', OTHER),
     ('crates/monty-typeshed/update.py', OTHER),
     ('scripts/**', OTHER),
