@@ -1,10 +1,13 @@
 use std::{collections::BTreeMap, thread};
 
 use insta::assert_snapshot;
-use monty_type_checking::{ImportedModule, SnippetImports, SourceFile, TypeCheckContext, TypeChecker, scan_imports};
+use monty_type_checking::{
+    ImportFiles, ImportedModule, MAX_IMPORT_MODULES, SnippetImports, SourceFile, TypeCheckContext, TypeChecker,
+    scan_imports,
+};
 use monty_types::{
-    CHECKER_MODULE_NAMES, ModuleFile, ModuleStub, ModuleStubError, SANDBOX_MODULE_NAMES, TypeCheckingConfig,
-    TypeCheckingFormat,
+    CHECKER_MODULE_NAMES, ExcType, ModuleFile, ModuleStub, ModuleStubError, MontyException, SANDBOX_MODULE_NAMES,
+    TypeCheckingConfig, TypeCheckingFormat,
 };
 
 /// Type-checks one snippet with a throwaway checker, rendered in `Full`.
@@ -730,6 +733,119 @@ fn script_colliding_with_stubs_is_rejected() {
             format!("script `{script_name}` collides with the type stubs file `type_stubs.pyi`"),
         );
     }
+}
+
+/// A module can export more names than there are possible file lookups in one feed.
+#[test]
+fn from_imports_charge_only_possible_submodules() {
+    let names = (0..=MAX_IMPORT_MODULES)
+        .map(|i| format!("f{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!("from helpers import {names}");
+    for path in [
+        "/helpers.py",
+        "/helpers.pyi",
+        "/helpers/__init__.py",
+        "/helpers/__init__.pyi",
+    ] {
+        let mut imports = ImportFiles::default();
+        imports.scan(&source, None).unwrap();
+        let search = imports.next_search("/").unwrap();
+        assert_eq!(search.args.module, "helpers");
+        let file = ModuleFile {
+            path: path.to_owned(),
+            source: String::new(),
+        };
+        let result = imports.add(search.args.module, file);
+        if path.contains("__init__") {
+            assert_eq!(result, Err("type-checked imports exceed 128 module candidates"));
+        } else {
+            result.unwrap();
+            imports.scan(&source, None).unwrap();
+            assert!(imports.next_search("/").is_none());
+        }
+    }
+}
+
+/// An optional child can be required later, including by its own package's initializer.
+#[test]
+fn package_children_keep_required_imports_and_skip_duplicates() {
+    let mut imports = ImportFiles::default();
+    imports.scan("from pkg import child, child, other", None).unwrap();
+    let package = imports.next_search("/").unwrap();
+    imports
+        .add(
+            package.args.module,
+            ModuleFile {
+                path: "/pkg/__init__.py".to_owned(),
+                source: "import pkg.child\nfrom . import sibling".to_owned(),
+            },
+        )
+        .unwrap();
+    let child = imports.next_search("/").unwrap();
+    assert_eq!(child.args.module, "pkg.child");
+    assert!(!child.optional);
+    let other = imports.next_search("/").unwrap();
+    assert_eq!(other.args.module, "pkg.other");
+    assert!(other.optional);
+    let sibling = imports.next_search("/").unwrap();
+    assert_eq!(sibling.args.module, "pkg.sibling");
+    assert!(sibling.optional);
+    assert!(imports.next_search("/").is_none());
+}
+
+/// A later required import makes a failed optional lookup an error without another host read.
+#[test]
+fn from_imports_keep_search_order_and_deferred_errors() {
+    let mut imports = ImportFiles::default();
+    imports.scan("from pkg import child\nimport other", None).unwrap();
+    let pkg = imports.next_search("/").unwrap();
+    imports
+        .add(
+            pkg.args.module,
+            ModuleFile {
+                path: "/pkg/__init__.py".to_owned(),
+                source: String::new(),
+            },
+        )
+        .unwrap();
+    let child = imports.next_search("/").unwrap();
+    assert_eq!(child.args.module, "pkg.child");
+    assert!(child.optional);
+    let error = MontyException::new(ExcType::PermissionError, Some("denied".to_owned()));
+    imports.record_read_error(&child, error).unwrap();
+    let other = imports.next_search("/").unwrap();
+    assert_eq!(other.args.module, "other");
+    imports
+        .add(
+            other.args.module,
+            ModuleFile {
+                path: "/other.py".to_owned(),
+                source: "import pkg.child".to_owned(),
+            },
+        )
+        .unwrap();
+    assert!(imports.next_search("/").is_none());
+    assert_eq!(imports.into_files().unwrap_err().message(), Some("denied"));
+}
+
+/// A lookup that cannot reach the host must release its pending-name budget.
+#[test]
+fn pending_import_names_are_bounded_and_released_on_miss() {
+    let prefix = "a".repeat(4000);
+    let names = (0..100).map(|n| format!("{prefix}{n}")).collect::<Vec<_>>().join(", ");
+    let mut imports = ImportFiles::default();
+    for module in ["missing", "also_missing"] {
+        imports.scan(&format!("from {module} import {names}"), None).unwrap();
+        assert_eq!(imports.next_search("/").unwrap().args.module, module);
+        assert!(imports.next_search("/").is_none());
+    }
+    let source = format!("from one import {names}\nfrom two import {names}");
+    assert_eq!(
+        imports.scan(&source, None),
+        Err("type-checked imports exceed 512 KiB of pending names")
+    );
 }
 
 #[test]

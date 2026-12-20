@@ -14,6 +14,8 @@ use ruff_python_parser::parse_module;
 
 /// Maximum candidates discovered per feed or files retained for mounted stub inference.
 pub const MAX_IMPORT_MODULES: usize = 128;
+/// Bound the extra queue storage for names that may turn out to be plain attributes.
+const MAX_PENDING_BYTES: usize = 512 * 1024;
 /// Maximum source bytes read per feed or retained for mounted stub inference.
 pub const MAX_IMPORT_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -54,10 +56,20 @@ pub struct ImportSearch {
 #[derive(Default)]
 pub struct ImportFiles {
     queued: VecDeque<String>,
-    seen: BTreeMap<String, bool>,
+    seen: BTreeMap<String, Candidate>,
+    candidates: usize,
+    pending_bytes: usize,
     files: BTreeMap<String, ModuleFile>,
     optional_errors: Vec<(String, MontyException)>,
     source_bytes: usize,
+}
+
+/// A `from m import name` lookup counts toward the module limit only if `m` is a package.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Candidate {
+    Required,
+    Optional,
+    Pending,
 }
 
 impl ImportFiles {
@@ -86,12 +98,16 @@ impl ImportFiles {
                 None => cwd,
                 Some((parent, _)) => {
                     let Some(dir) = self.files.get(parent).and_then(|file| package_dir(&file.path)) else {
+                        if self.seen.get(&module) == Some(&Candidate::Pending) {
+                            self.pending_bytes -= pending_size(&module);
+                            self.seen.remove(&module);
+                        }
                         continue;
                     };
                     dir
                 }
             };
-            let optional = self.seen[&module];
+            let optional = self.seen[&module] == Candidate::Optional;
             let args = ImportArgs {
                 search_path: vec![dir.to_owned()],
                 module,
@@ -107,12 +123,27 @@ impl ImportFiles {
         if self.source_bytes > MAX_IMPORT_SOURCE_BYTES {
             return Err("type-checked imports exceed 16 MiB of source");
         }
-        let package = if package_dir(&file.path).is_some() {
+        let is_package = package_dir(&file.path).is_some();
+        let package = if is_package {
             Some(module.as_str())
         } else {
             module.rsplit_once('.').map(|(parent, _)| parent)
         };
         self.scan(&file.source, package)?;
+        if is_package {
+            // Preserve the original search order, including optional children queued
+            // before a later top-level import. Only direct children become candidates.
+            let prefix = format!("{module}.");
+            for (name, kind) in self.seen.range_mut(prefix.clone()..) {
+                let Some(child) = name.strip_prefix(&prefix) else { break };
+                if *kind == Candidate::Pending && !child.contains('.') {
+                    self.pending_bytes -= pending_size(name);
+                    *kind = Candidate::Optional;
+                    self.candidates += 1;
+                }
+            }
+            self.check_limit()?;
+        }
         self.files.insert(module, file);
         Ok(())
     }
@@ -132,7 +163,7 @@ impl ImportFiles {
         if let Some((_, exc)) = self
             .optional_errors
             .into_iter()
-            .find(|(name, _)| self.seen.get(name) == Some(&false))
+            .find(|(name, _)| self.seen.get(name) == Some(&Candidate::Required))
         {
             Err(exc)
         } else {
@@ -151,18 +182,53 @@ impl ImportFiles {
         }
         for end in name.match_indices('.').map(|(end, _)| end).chain([name.len()]) {
             let module = &name[..end];
-            let optional = optional && end == name.len();
-            if let Some(previous) = self.seen.get_mut(module) {
-                *previous &= optional;
-            } else if self.seen.len() == MAX_IMPORT_MODULES {
-                return Err("type-checked imports exceed 128 module candidates");
+            let kind = if optional && end == name.len() {
+                let (parent, _) = module.rsplit_once('.').expect("a from-import has a parent");
+                match self.files.get(parent) {
+                    Some(file) if package_dir(&file.path).is_none() => continue,
+                    Some(_) => Candidate::Optional,
+                    None => Candidate::Pending,
+                }
             } else {
-                self.seen.insert(module.to_owned(), optional);
+                Candidate::Required
+            };
+            if let Some(previous) = self.seen.get_mut(module) {
+                if kind == Candidate::Required {
+                    if *previous == Candidate::Pending {
+                        self.pending_bytes -= pending_size(module);
+                        self.candidates += 1;
+                    }
+                    *previous = kind;
+                }
+            } else {
+                if kind == Candidate::Pending {
+                    self.pending_bytes += pending_size(module);
+                    if self.pending_bytes > MAX_PENDING_BYTES {
+                        return Err("type-checked imports exceed 512 KiB of pending names");
+                    }
+                } else {
+                    self.candidates += 1;
+                }
+                self.seen.insert(module.to_owned(), kind);
                 self.queued.push_back(module.to_owned());
             }
+            self.check_limit()?;
         }
         Ok(())
     }
+
+    fn check_limit(&self) -> Result<(), &'static str> {
+        if self.candidates > MAX_IMPORT_MODULES {
+            Err("type-checked imports exceed 128 module candidates")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Charge a 64-bit string header on every platform so Wasm and native agree.
+fn pending_size(name: &str) -> usize {
+    24 + name.len()
 }
 
 /// The search directory for a conventional package initializer.
