@@ -1,9 +1,9 @@
 //! Generator scopes, async context managers and structured cleanup ownership.
 
 use monty::{Dump, ReplProgress, Session, SessionRef, dump};
-use monty_types::{ExtFunctionResult, MontyObject, PrintWriter};
+use monty_types::{ExcType, ExtFunctionResult, MontyObject, PrintWriter};
 
-use super::support::{checked_run, new_repl};
+use super::support::{COLLECT, checked_run, new_repl, restore_after_disposal};
 
 /// Count the actual scope-library task/frame graph before teardown, including a
 /// host cut inside an executing child (activation pin) and dormant phase cuts.
@@ -1013,8 +1013,6 @@ fn concurrent_io_child_scope_ownership() {
 /// Abandon the child, callback captures and active exceptions at every external wait.
 #[test]
 fn authored_cleanup_live_ownership() {
-    use super::support::{COLLECT, restore_after_disposal};
-
     let helper = include_str!("../fixtures/concurrency/authored_cleanup/cleanup.py");
     let driver = include_str!("../fixtures/concurrency/authored_cleanup/driver.py")
         .strip_suffix("asyncio.run(main())\n")
@@ -1067,7 +1065,7 @@ fn authored_cleanup_live_ownership() {
             }
             repl = if mode == "failure" {
                 let failure = turn.unwrap_err();
-                assert_eq!(failure.error.exc_type(), monty_types::ExcType::ValueError);
+                assert_eq!(failure.error.exc_type(), ExcType::ValueError);
                 assert_eq!(failure.error.message(), Some("body-original"));
                 failure.repl
             } else {

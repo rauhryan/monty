@@ -41,7 +41,7 @@ fn check_queue_scope_ownership(fixture: &str, host_cancel: bool) {
             };
             let mut copy = *copy;
             if repetition % 2 == 0 {
-                std::mem::swap(&mut progress, &mut copy);
+                mem::swap(&mut progress, &mut copy);
             }
             let mut abandoned = copy.into_repl();
             abandoned.heap.with(&mut (), |heap, ()| heap.collect_cycles());
