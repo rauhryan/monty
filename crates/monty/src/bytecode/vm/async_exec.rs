@@ -2161,6 +2161,7 @@ impl<'h> VM<'h> {
     /// wrapping that future also caches the error and wakes every waiter.
     fn reject_host_future(&mut self, call_id: u32, error: RunError) -> RunResult<()> {
         let mut copies = 2usize;
+        let mut queued = 1usize;
         if let Some(id) = self.scheduler.pending_external(CallId::new(call_id))
             && let HeapData::ExternalFuture(future) = self.heap.get(id)
             && let ExternalFutureState::Pending {
@@ -2168,9 +2169,14 @@ impl<'h> VM<'h> {
             } = &future.state
             && let HeapData::Task(handle) = self.heap.get(*task)
         {
-            copies = copies.saturating_add(1).saturating_add(handle.awaiters.len());
+            queued = handle.awaiters.len();
+            copies = copies.saturating_add(1).saturating_add(queued);
         }
-        let required = error.clone_allocation_size().saturating_mul(copies);
+        // A waiter woken with an error holds its own boxed RunError until activation.
+        let required = error
+            .clone_allocation_size()
+            .saturating_mul(copies)
+            .saturating_add(queued.saturating_mul(size_of::<RunError>()));
         if let Err(limit) = self.heap.tracker().check_allocation(required) {
             error.drop_with(self);
             return Err(limit.into());
