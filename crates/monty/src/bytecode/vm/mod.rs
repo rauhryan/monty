@@ -171,29 +171,11 @@ macro_rules! handle_load_result {
     };
 }
 
-/// Handles the result of a call operation that returns `CallResult`.
-///
-/// Used by opcodes that may transfer control to Python or the host. Immediate
-/// values and frame switches are handled inline; every suspending or
-/// awaiting variant goes through the outlined [`VM::suspend_call_result`], so
-/// each expansion adds little to the dispatch loop's stack frame — native
-/// recursion (`__repr__` calling `repr`) re-enters that loop once per level.
+/// Evaluate the opcode before borrowing the VM to dispatch its result.
 macro_rules! handle_call_result {
     ($self:expr, $result:expr) => {
-        match $result {
-            Ok(result) => match result {
-                CallResult::Value(value) => $self.push(value),
-                CallResult::FramePushed | CallResult::CallerRestored => {}
-                other => match $self.suspend_call_result(other) {
-                    Ok(None) => {}
-                    Ok(Some(exit)) => return Ok(exit),
-                    Err(err) => catch!($self, err),
-                },
-                // drop-lint: ignore 29 drop bytecode::vm::call::CallResult --
-                // Each expansion pushes the immediate value or moves the entire pending call to suspend_call_result.
-                // Frame switches own no value.
-            },
-            Err(err) => catch!($self, err),
+        if let Some(exit) = Self::dispatch_call_result($result, $self) {
+            return exit;
         }
     };
 }
@@ -1251,9 +1233,32 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// The rarely taken arms of [`handle_call_result!`]: turns a suspending
-    /// `CallResult` into the `FrameExit` that yields to the host, or awaits an
-    /// `AwaitValue`. `Ok(None)` means execution continues in the current frame.
+    /// Return an exit when the call suspends or an exception escapes the run loop.
+    ///
+    /// Share the match across opcodes so unoptimized builds don't reserve its stack
+    /// space at every call site. Each synchronous callback nests another run loop.
+    #[inline]
+    fn dispatch_call_result(result: RunResult<CallResult>, vm: &mut Self) -> Option<RunResult<FrameExit>> {
+        let error = match result {
+            Ok(CallResult::Value(value)) => {
+                vm.push(value);
+                return None;
+            }
+            Ok(CallResult::FramePushed | CallResult::CallerRestored) => return None,
+            Ok(other) => match vm.suspend_call_result(other) {
+                Ok(None) => return None,
+                Ok(Some(exit)) => return Some(Ok(exit)),
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        if let Some(error) = vm.handle_exception(error) {
+            return Some(Err(error));
+        }
+        vm.current_frame.is_parked.then(|| vm.pending_futures_exit())
+    }
+
+    /// Convert a suspending call to a host exit or continue execution in the VM.
     #[inline(never)]
     fn suspend_call_result(&mut self, result: CallResult) -> Result<Option<FrameExit>, RunError> {
         let exit = match result {
