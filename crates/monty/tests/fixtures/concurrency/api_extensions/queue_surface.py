@@ -3,6 +3,8 @@ import json
 
 
 async def main():
+    for size in [0, -2, True, False]:
+        assert asyncio.Queue(size).maxsize == size
     for size in ['1', None, [], 4294967296]:
         try:
             asyncio.Queue(size)

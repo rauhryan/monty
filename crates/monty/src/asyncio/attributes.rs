@@ -13,14 +13,14 @@ use crate::{
 };
 
 impl ExternalFuture {
-    /// A miss reports the Python receiver name. Private queues and host futures
-    /// must never acquire the public methods merely by sharing a heap variant.
+    /// A miss reports the Python receiver name. Host futures share the heap variant
+    /// with public async objects but do not expose their methods.
     fn public_method(&self, name: &str) -> Result<ModuleFunctions, &'static str> {
         if self.public_task.is_some() {
             // Both task layouts use the native Task descriptors.
             return Err("Task");
         }
-        if self.queue.as_ref().is_some_and(|q| q.public_maxsize.is_some()) {
+        if self.queue.is_some() {
             return Ok(ModuleFunctions::Asyncio(match name {
                 "put" => AsyncioFunctions::QueuePut,
                 "get" => AsyncioFunctions::QueueGet,
@@ -57,7 +57,7 @@ impl<'h> HeapObjectRead<'h, ExternalFuture> {
         let future = self.get(vm.heap);
         let name = attr.as_str(vm);
         let value = match name {
-            "maxsize" => Value::Int(future.queue.as_ref()?.public_maxsize?),
+            "maxsize" => Value::Int(future.queue.as_ref()?.maxsize),
             "cancel_scope" => {
                 let scope = future.task_group.as_ref().filter(|group| group.anyio)?.cancel_scope?;
                 vm.heap.inc_ref(scope);

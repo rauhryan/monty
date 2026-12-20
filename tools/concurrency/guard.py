@@ -22,11 +22,7 @@ GIB = 1024**3
 
 def cache_roots():
     roots = [TARGET, REPO / 'target', REPO / 'playground/coroutine-review-target']
-    roots.extend(
-        Path(p).resolve()
-        for p in os.environ.get('MONTY_CHECK_EXTRA_CACHES', '').split(os.pathsep)
-        if p
-    )
+    roots.extend(Path(p).resolve() for p in os.environ.get('MONTY_CHECK_EXTRA_CACHES', '').split(os.pathsep) if p)
     return sorted(set(p.resolve() for p in roots))
 
 
@@ -69,15 +65,13 @@ def active_processes():
             'rustc',
             'clippy-driver',
         ) or executable.is_relative_to(TARGET):
-            active.append(
-                {'pid': int(entry.name), 'executable': str(executable), 'name': comm}
-            )
+            active.append({'pid': int(entry.name), 'executable': str(executable), 'name': comm})
     return active
 
 
 @contextlib.contextmanager
 def session():
-    """Share the legacy runner's nonblocking lock, including across verification."""
+    """Hold the nonblocking build lock through verification."""
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / 'build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

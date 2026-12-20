@@ -86,7 +86,7 @@ def preflight(suite='regression'):
         for name, case in json.loads((frozen / 'contract.json').read_text())['cases'].items()
     }
     cases.update(replay.strict_json((ROOT / 'cases.json').read_text()))
-    replay.check(len(cases) == 34, 'unexpected case inventory')
+    replay.check(len(cases) == 36, 'unexpected case inventory')
     if suite == 'asynccontextmanager':
         cases = replay.strict_json((ROOT / 'asynccontextmanager.json').read_text())
         replay.check(
@@ -109,7 +109,7 @@ def preflight(suite='regression'):
         source = (FIXTURES / case['source']).read_text()
         replay.check(
             '__monty_host__' not in source and '._native' not in source,
-            'experimental guest entry',
+            'replay fixtures must use public coroutine and generator entry points: ' + name,
         )
     replay.self_check()
     return cases

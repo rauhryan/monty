@@ -6,14 +6,14 @@ TRACE = []
 
 async def consumer(q, label):
     try:
-        value = await asyncio._queue_get(q)
+        value = await q.get()
         TRACE.append([label, value])
     except asyncio.CancelledError as error:
         TRACE.append([label, str(error)])
 
 
 async def parent():
-    q = asyncio._queue(2)
+    q = asyncio.Queue(2)
     scope = Scope()
     async with scope:
         a = scope.spawn(consumer(q, 'A'))
@@ -25,8 +25,8 @@ async def parent():
             await b
         except asyncio.CancelledError:
             pass
-        await asyncio._queue_put(q, 'one')
-        await asyncio._queue_put(q, 'two')
+        await q.put('one')
+        await q.put('two')
         await a
         await c
     return json.dumps(TRACE)

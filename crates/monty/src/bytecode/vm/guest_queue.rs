@@ -1,4 +1,4 @@
-//! Bounded guest queues. A wake reserves permission; only task activation commits.
+//! FIFO guest queues with optional capacity limits. A wake reserves an operation until task activation commits it.
 use std::{collections::VecDeque, mem::size_of};
 
 use super::{VM, scheduler::Scheduler};
@@ -10,26 +10,21 @@ use crate::{
 };
 
 impl VM<'_> {
-    /// Construct an opaque token, with no eager allocation proportional to capacity.
-    pub(crate) fn new_guest_queue(&mut self, capacity: &Value) -> RunResult<Value> {
-        let Value::Int(capacity) = capacity else {
-            return Err(ExcType::type_error("queue capacity must be a positive integer"));
+    /// Construct a FIFO queue without allocating storage proportional to its capacity.
+    pub(crate) fn new_public_queue(&mut self, maxsize: &Value) -> RunResult<Value> {
+        let size = match maxsize {
+            Value::Int(n) => *n,
+            Value::Bool(b) => i64::from(*b),
+            _ => return Err(ExcType::type_error("Queue maxsize must be an integer")),
         };
-        let capacity = u32::try_from(*capacity)
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| ExcType::value_error("queue capacity must be between 1 and 4294967295"))?;
-        Ok(self.allocate_queue(capacity, None))
-    }
-
-    /// Public and private queues use the same storage and reservation protocol.
-    fn allocate_queue(&mut self, capacity: u32, public_maxsize: Option<i64>) -> Value {
+        if size > i64::from(u32::MAX) {
+            return Err(ExcType::value_error("Queue maxsize must be at most 4294967295"));
+        }
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         // drop-lint: ignore drop std::option::Option<std::boxed::Box<asyncio::GuestQueue>> --
         // The new future has no queue or operation until this initialization.
         future.queue = Some(Box::new(GuestQueue {
-            capacity: capacity as usize,
-            public_maxsize,
+            maxsize: size,
             values: VecDeque::new(),
             getters: VecDeque::new(),
             putters: VecDeque::new(),
@@ -37,22 +32,9 @@ impl VM<'_> {
             unfinished: 0,
             reserved: None,
         }));
-        Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
-    }
-
-    /// Public construction uses the same reservation protocol, with zero as unbounded.
-    pub(crate) fn new_public_queue(&mut self, maxsize: &Value) -> RunResult<Value> {
-        let size = match maxsize {
-            Value::Int(n) => *n,
-            Value::Bool(b) => i64::from(*b),
-            _ => return Err(ExcType::type_error("Queue maxsize must be an integer")),
-        };
-        let capacity = if size <= 0 {
-            0
-        } else {
-            u32::try_from(size).map_err(|_| ExcType::value_error("Queue maxsize must be at most 4294967295"))?
-        };
-        Ok(self.allocate_queue(capacity, Some(size)))
+        Ok(Value::Ref(
+            self.heap.allocate(HeapData::ExternalFuture(Box::new(future))),
+        ))
     }
 
     /// Create a lazy, single-await operation. No queue mutation before await.
@@ -187,6 +169,11 @@ impl VM<'_> {
 }
 
 impl GuestQueue {
+    /// Positive limits fit usize on both native and Wasm targets.
+    pub(crate) fn is_full(&self) -> bool {
+        usize::try_from(self.maxsize).is_ok_and(|limit| limit > 0 && self.values.len() >= limit)
+    }
+
     /// Admission and removal must select the same FIFO, even when cancellation wins.
     fn waiters_mut(&mut self, join: bool, put: bool) -> &mut VecDeque<HeapId> {
         if join {
@@ -226,7 +213,7 @@ impl Scheduler {
         }
         let next = if !state.values.is_empty() && !state.getters.is_empty() {
             state.getters.front().copied()
-        } else if state.capacity == 0 || state.values.len() < state.capacity {
+        } else if !state.is_full() {
             state.putters.front().copied()
         } else {
             None
@@ -359,6 +346,5 @@ impl VM<'_> {
         if put {
             assert_eq!(state.putters.len(), 0);
         }
-        eprintln!("queue put={put}: first wake cancelled, next FIFO waiter delivered, values preserved");
     }
 }

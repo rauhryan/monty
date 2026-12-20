@@ -10,7 +10,7 @@ import replay
 
 ROOT = Path(__file__).resolve().parent
 # Only accept formats checked against the baseline scenarios.
-SUPPORTED_FORMATS = (40, 41, 62, 63, 64, 65)
+SUPPORTED_FORMATS = (40, 41, 62, 63, 64, 65, 66)
 
 
 def census(state):
@@ -45,11 +45,12 @@ def census(state):
                     counts['empty_queues'] += (
                         not child['getters']
                         and not child['putters']
+                        and not child['joiners']
                         and not child['values']
                         and child['reserved'] is None
                     )
                 elif key == 'cancel_scope' and isinstance(child, dict):
-                    active = child['entered'] and not child['exited']
+                    active = child['state'] == 'Active'
                     counts['active_shields'] += active and child['shield']
                     counts['cancelled_scopes'] += active and child['cancel_called']
                 elif key == 'native_cancel' and isinstance(child, dict):

@@ -5,28 +5,26 @@ TRACE = []
 
 
 async def producer(q, value):
-    await asyncio._queue_put(q, value)
+    await q.put(value)
     TRACE.append(value)
 
 
 async def parent():
-    q = asyncio._queue(1)
-    await asyncio._queue_put(q, 'seed')
+    q = asyncio.Queue(1)
+    await q.put('seed')
     scope = Scope()
     async with scope:
         a = scope.spawn(producer(q, 'A'))
         b = scope.spawn(producer(q, 'B'))
         await exchange('full')
-        values = [await asyncio._queue_get(q), await asyncio._queue_get(q), await asyncio._queue_get(q)]
+        values = [await q.get(), await q.get(), await q.get()]
         await a
         await b
-    larger = asyncio._queue(3)
+    larger = asyncio.Queue(3)
     for value in [1, 2, 3]:
-        await asyncio._queue_put(larger, value)
+        await larger.put(value)
     await exchange('contents')
-    values.append(
-        [await asyncio._queue_get(larger), await asyncio._queue_get(larger), await asyncio._queue_get(larger)]
-    )
+    values.append([await larger.get(), await larger.get(), await larger.get()])
     return json.dumps({'values': values, 'puts': TRACE})
 
 

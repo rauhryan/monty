@@ -134,16 +134,6 @@ fn async_methods_are_specific_to_the_receiver() {
 import asyncio
 import anyio
 
-private = asyncio._queue(1)
-assert not hasattr(private, 'get')
-assert not hasattr(private, 'maxsize')
-try:
-    private.put(['unreachable'])
-except AttributeError:
-    pass
-else:
-    assert False
-
 group = asyncio.TaskGroup()
 assert not hasattr(group, 'start_soon')
 assert not hasattr(group, 'cancel_scope')

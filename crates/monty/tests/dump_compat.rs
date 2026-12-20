@@ -126,7 +126,7 @@ fn current_dump_loads_and_resumes() {
 /// Header-only protocol probes: unsupported versions must fail before CBOR decoding.
 #[test]
 fn unsupported_versions_are_rejected_before_payload() {
-    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (65, 65));
+    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (66, 66));
     for version in 0..MIN_SUPPORTED_DUMP_VERSION {
         let mut header = b"MONTY\0".to_vec();
         header.extend_from_slice(&version.to_le_bytes());
@@ -781,7 +781,7 @@ asyncio.run(main())
 /// Genuine upstream and pre-reset fork dumps. Never regenerate these fixtures.
 #[test]
 fn historical_snapshots_are_rejected() {
-    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (65, 65));
+    assert_eq!((MIN_SUPPORTED_DUMP_VERSION, DUMP_VERSION), (66, 66));
     for (bytes, version) in [
         (include_bytes!("fixtures/dump_v14.bin").as_slice(), 14),
         (include_bytes!("fixtures/location_table_v1.bin").as_slice(), 15),
@@ -824,6 +824,7 @@ fn historical_snapshots_are_rejected() {
             40,
         ),
         (include_bytes!("fixtures/types_v50.bin").as_slice(), 50),
+        (include_bytes!("fixtures/queue_v65.bin").as_slice(), 65),
     ] {
         assert_eq!(&bytes[..6], b"MONTY\0");
         assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), version);

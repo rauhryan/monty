@@ -421,6 +421,83 @@
       "value_export_error": null
     }
   },
+  "api_extensions/generator_gather": {
+    "source": "api_extensions/generator_gather.py",
+    "steps": [
+      [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "a",
+          "b"
+        ]
+      ],
+      [
+        [],
+        [
+          "a"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "b": "ok"
+      },
+      {
+        "a": "ok"
+      }
+    ],
+    "result": "ok"
+  },
+  "api_extensions/generator_host_cancel": {
+    "steps": [
+      [
+        [
+          "body"
+        ],
+        [
+          "body"
+        ]
+      ],
+      [
+        [
+          "cleanup"
+        ],
+        [
+          "cleanup"
+        ]
+      ],
+      [
+        [],
+        [
+          "cleanup"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "$cancel": "FIRST"
+      },
+      {
+        "$cancel": "SECOND"
+      },
+      {
+        "cleanup": "ok"
+      }
+    ],
+    "cancelled": "FIRST",
+    "source": "api_extensions/generator_host_cancel.py",
+    "terminal": {
+      "status": "cancelled",
+      "reason": "FIRST",
+      "value": "\"suppressed\"",
+      "error": null,
+      "interrupted_error": null,
+      "value_export_error": null
+    }
+  },
   "generator_composition/suspension": {
     "source": "generator_composition/suspension.py",
     "step": true,

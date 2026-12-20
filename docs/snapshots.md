@@ -389,10 +389,15 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 - **Load only dumps this host produced.**
     Monty checks the header, size and some structural invariants, but these checks cannot make an untrusted dump safe.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
-    This pre-release fork writes and accepts only format 65.
+    This pre-release fork writes and accepts only format 66.
     Earlier fork snapshots and upstream snapshots cannot be loaded.
     Finish pending runs with the build that created them or start fresh sessions.
     The same bytes load in-process, in a subprocess and over gRPC.
+    To restart a format 65 program that used private queues, replace `asyncio._queue(n)` with
+    [`asyncio.Queue(n)`](limitations/asyncio.md#public-queue-subset).
+    Replace `await asyncio._queue_put(q, value)` with `await q.put(value)` and `await asyncio._queue_get(q)`
+    with `await q.get()`.
+    For saved callables, bind `q.put` or `q.get` without passing the queue again.
 - **Moving dictionary and set keys between native and Wasm workers.**
     New sessions use the same hash encoding for object identities, bytes and large integers on both workers.
     This build records that encoding in the dump.
