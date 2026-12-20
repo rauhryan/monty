@@ -75,7 +75,9 @@ len(result)
 `
   const maxMemory = 64 * 1024
   const error = await t.throwsAsync(() => run(code, { limits: { maxMemory } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 85_500 : 66_029, maxMemory)
+  // On Linux, center the expectation between the first checkout (66,889 bytes)
+  // and subsequent checkouts (67,913 bytes) so this test also runs in isolation.
+  assertMemoryError(error, isWasm ? 85_500 : 67_401, maxMemory)
 })
 
 test('an allocation refused at an interpreter checkpoint leaves the session usable', async () => {
