@@ -52,6 +52,9 @@ def enclosing():
 
 assert list(enclosing()) == [22]
 assert list(locals()['item'] for item in [1, 2]) == [1, 2]
+targets = {}
+assert list(targets['item'] for targets['item'] in [1, 2]) == [1, 2]
+assert targets == {'item': 2}
 assert list((x, y) for x in [1, 2] for y in range(x) if y == 0) == [(1, 0), (2, 0)]
 assert list(a + b for a, b in [(1, 2), (3, 4)]) == [3, 7]
 assert list((x for x in [y, y + 1]) for y in []) == []

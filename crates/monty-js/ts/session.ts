@@ -69,9 +69,9 @@ import {
 import { CollectString, CollectStreams } from './print.js'
 
 /**
- * Sentinel an `os` callback returns to decline a call: the sandbox then
- * raises the call's default exception (e.g. `PermissionError` for
- * filesystem access), exactly as if no callback existed.
+ * Return this from an `os` callback to decline a call.
+ * For module files, Monty then tries the feed's mounts.
+ * Other calls raise their default exception, such as `PermissionError` for filesystem access.
  */
 export const NOT_HANDLED: unique symbol = Symbol('NOT_HANDLED')
 
@@ -79,8 +79,10 @@ export const NOT_HANDLED: unique symbol = Symbol('NOT_HANDLED')
 export type ExternalFunction = (...args: never[]) => unknown
 
 /**
- * Handler for OS calls (e.g. `Path.read_text`, `os.getenv`) that no mount
- * covered. Return a value, a promise, or [`NOT_HANDLED`].
+ * Handles OS calls such as `Path.read_text` and `os.getenv`.
+ * Module file reads during type checking and execution call this handler before
+ * trying mounts. For other calls, mounts take precedence.
+ * Return a value, a promise, or [`NOT_HANDLED`].
  */
 export type OsCallback = (name: string, args: unknown[], kwargs: Record<string, unknown>) => unknown
 
