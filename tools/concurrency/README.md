@@ -150,10 +150,37 @@ Run the check from the repository root.
 MONTY_BIN=/absolute/path/to/monty python3 tools/concurrency/probe_anyio.py
 ```
 
-The probe verifies the installed distribution's Python source hash and compares all three CPython traces with fixed expectations.
+The probe verifies the installed distribution's Python source hash and checks the CPython traces against fixed expectations.
 It runs the same cases sequentially on native and Wasm and exits 1 for a trace mismatch, a changed import result or an unexpectedly resolved blocker.
 For known blockers, `match: true` means the worker reproduced the exact `expected_error`.
-Use `--backend native|wasm` to select a worker or `--case isolated|package|resource` to select a group.
+Use `--backend native|wasm` to select a worker or `--case public|isolated|package|resource` to select a group.
+
+### Public AnyIO contract
+
+Run the [same typed program](../../crates/monty/tests/fixtures/concurrency/anyio/public.py) on CPython and both Monty workers.
+
+```sh
+MONTY_BIN=/absolute/path/to/monty python3 tools/concurrency/probe_anyio.py --case public
+```
+
+CPython uses the installed distribution with its asyncio backend.
+Both workers use the supplied subset and must complete the example without requesting any files.
+The [expected events](../../crates/monty/tests/fixtures/concurrency/anyio/events.json) give separate results for child admission, the group failure type and reuse of a completed cancellation scope.
+Every other event must match, including group drain, cancellation after leaving a shield and repeated delivery at the next checkpoint.
+The example also checks that the group preserves the original exception object.
+
+CI checks the CPython trace with `--case public --backend cpython`.
+The [binding tests](../../crates/monty-js/__test__/anyio.spec.ts) use the same source and expectations on native, Node Wasm and Chromium and check four invalid calls.
+
+The separate [cancellation fixture](../../crates/monty/tests/fixtures/concurrency/anyio/cancellation.py) starts with two pending calls, `work` and `control`.
+In `anyio/guest_cancel`, replying to `control` lets another task cancel the scope.
+In `anyio/host_cancel`, the host terminates the run at the same wait.
+Both paths revoke the work call and wait for a single shielded `release` reply.
+The guest case completes normally.
+The host case retains the first termination reason even when the guest catches the exception and the host sends another cancellation with the reply.
+The [cross-replay command](#run) restores each wait in both directions and separately checks disposal.
+
+### Isolated functions and package imports
 
 - The isolated cases extract the installed `aclose_forcefully`, `AsyncIOBackend.checkpoint` and `AsyncIOBackend.cancel_shielded_checkpoint` definitions verbatim for Monty.
     Monty supplies `CancelScope` and `asyncio.sleep`.

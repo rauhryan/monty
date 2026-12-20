@@ -1614,5 +1614,77 @@
       },
       "value_export_error": null
     }
+  },
+  "anyio/guest_cancel": {
+    "source": "anyio/cancellation.py",
+    "steps": [
+      [
+        [
+          "work",
+          "control"
+        ],
+        [
+          "control",
+          "work"
+        ]
+      ],
+      [
+        [
+          "release"
+        ],
+        [
+          "release"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "control": "go"
+      },
+      {
+        "release": "released"
+      }
+    ],
+    "result": "guest"
+  },
+  "anyio/host_cancel": {
+    "source": "anyio/cancellation.py",
+    "steps": [
+      [
+        [
+          "work",
+          "control"
+        ],
+        [
+          "control",
+          "work"
+        ]
+      ],
+      [
+        [
+          "release"
+        ],
+        [
+          "release"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "$cancel": "stop"
+      },
+      {
+        "$cancel": "again",
+        "release": "released"
+      }
+    ],
+    "terminal": {
+      "status": "cancelled",
+      "reason": "stop",
+      "value": "\"host\"",
+      "error": null,
+      "interrupted_error": null,
+      "value_export_error": null
+    }
   }
 }

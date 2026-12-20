@@ -14,6 +14,7 @@ Routine linting and formatting exclude this directory to preserve the inputs and
     The [JavaScript tests](../../../../monty-js/__test__/authored_cleanup.spec.ts) import the library from memory.
     The [Rust tests](../../generator_runtime/structured_cleanup.rs) check live ownership after abandonment and recovery.
 - `cancel_scopes` and `scope_checkpoints` exercise AnyIO scope ancestry and shielding.
+- [`anyio`](anyio) compares the public subset with CPython and exercises guest and host cancellation at the same wait.
 - `concurrent_io` and `coordinator_stress` check scheduler lifetime and retained objects.
 - `public_async`, `cancelled_error`, `authored_cancellation` and `api_extensions` cover public APIs.
     [The public async contract](public_async/contract.json) and its hash manifest pin the expected results and inputs.

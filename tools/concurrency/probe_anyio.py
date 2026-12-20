@@ -9,6 +9,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from importlib.metadata import distribution
 from pathlib import Path
+from runpy import run_path
 
 import anyio
 import anyio_resource_case as resource_case
@@ -217,6 +218,19 @@ def sources():
     return files
 
 
+def public_contract():
+    """Run the shared typed example against the installed distribution on CPython."""
+    directory = Path(__file__).resolve().parents[2] / 'crates/monty/tests/fixtures/concurrency/anyio'
+    program = directory / 'public.py'
+    events = strict_json((directory / 'events.json').read_text())
+    reference = run_path(str(program))['trace']
+    expected = [event if isinstance(event, str) else event['cpython'] for event in events]
+    if not equal(reference, expected):
+        raise RuntimeError(f'CPython public AnyIO trace changed: {reference}')
+    monty = [event if isinstance(event, str) else event['monty'] for event in events]
+    return program.read_text(), reference, monty
+
+
 def isolated(files):
     """Run original function bodies with only the globals they use at runtime."""
     prelude = """from __future__ import annotations
@@ -248,15 +262,8 @@ from anyio import CancelScope
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        '--write-cases', type=Path, help='export standalone cases for the concurrency transport and exit'
-    )
-    parser.add_argument('--backend', choices=['native', 'wasm', 'both'], default='both')
-    parser.add_argument('--case', choices=['isolated', 'checkpoint', 'close', 'managed', 'package', 'resource'])
-    args = parser.parse_args()
-    files = sources()
+def package_probes(args, files, report):
+    """Prepare the isolated, imported and adapted package cases."""
     cases = isolated(files)
     expected = {
         'close': asyncio.run(close()),
@@ -275,7 +282,7 @@ def main():
         (args.write_cases / 'batches.json').write_text('[]\n')
         (args.write_cases / 'expected.json').write_text(json.dumps(expected, indent=2) + '\n')
         print(json.dumps(expected))
-        return
+        raise SystemExit(0)
 
     # Aliasing the entire tree preserves relative imports. Absolute 'anyio'
     # imports still resolve normally, so this only diagnoses initial blockers.
@@ -327,8 +334,36 @@ asyncio.run(missing())""",
     elif args.case is None:
         cases.update(package)
         cases.update(adapter_cases)
-    report = {'anyio': VERSION, 'sha256': SOURCE_SHA256, 'cpython': expected, 'cpython_get_all_backends': backends}
-    report['cpython_resource'] = resource_expected
+    report.update(cpython=expected, cpython_get_all_backends=backends, cpython_resource=resource_expected)
+    return cases, adapter_files, adapter_cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--write-cases', type=Path, help='export standalone cases for the concurrency transport and exit'
+    )
+    parser.add_argument('--backend', choices=['native', 'wasm', 'both', 'cpython'], default='both')
+    parser.add_argument(
+        '--case', choices=['isolated', 'checkpoint', 'close', 'managed', 'package', 'resource', 'public']
+    )
+    args = parser.parse_args()
+    if args.backend == 'cpython' and args.case != 'public':
+        parser.error('--backend cpython requires --case public')
+    if args.case == 'public' and args.write_cases:
+        parser.error('--write-cases only exports isolated cases')
+    files = sources()
+    report = {'anyio': VERSION, 'sha256': SOURCE_SHA256}
+    if args.case == 'public':
+        cases, files, adapter_files, adapter_cases = {}, {}, {}, {}
+    else:
+        cases, adapter_files, adapter_cases = package_probes(args, files, report)
+    if args.case in (None, 'public'):
+        cases['typed_public'], report['cpython_public'], public_expected = public_contract()
+        if args.backend == 'cpython':
+            print(json.dumps(report))
+            return
+
     failed = False
     for backend in ('native', 'wasm') if args.backend == 'both' else (args.backend,):
         run = subprocess.run(
@@ -343,11 +378,13 @@ asyncio.run(missing())""",
         if results.keys() != cases.keys():
             raise RuntimeError('worker omitted or added cases')
         for name, result in results.items():
-            if name in expected:
-                passed = 'output' in result and equal(strict_json(result['output']), expected[name])
+            if name == 'typed_public':
+                passed = not result['attempts'] and equal(result.get('output'), public_expected)
+            elif name in TRACES:
+                passed = 'output' in result and equal(strict_json(result['output']), TRACES[name])
             elif name.startswith('resource_'):
                 behavior = name.removeprefix('resource_')
-                passed = 'output' in result and equal(strict_json(result['output']), resource_expected[behavior])
+                passed = 'output' in result and equal(strict_json(result['output']), RESOURCE_TRACES[behavior])
                 if behavior == 'wait':
                     passed = passed and result.get('restored') is True
             elif name == 'adapter_context':

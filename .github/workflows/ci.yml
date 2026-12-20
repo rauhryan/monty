@@ -252,6 +252,10 @@ jobs:
       # the pydantic test cases import pydantic from the dev virtualenv
       - run: uv sync --all-packages --only-dev
 
+      - name: Check the public AnyIO trace against the locked CPython package
+        if: runner.os == 'Linux'
+        run: uv run --no-sync python tools/concurrency/probe_anyio.py --case public --backend cpython
+
       - run: rustc --version --verbose
       - run: python -V
       - run: cargo llvm-cov clean --workspace
