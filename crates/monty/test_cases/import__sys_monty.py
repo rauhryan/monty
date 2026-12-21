@@ -70,6 +70,7 @@ assert tuple(name for name in sys.builtin_module_names if name != 'gc') == (
     '_io',
     'annotationlib',
     'anyio',
+    'anyio.lowlevel',
     'ast',
     'asyncio',
     'base64',
