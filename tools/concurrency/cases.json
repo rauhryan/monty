@@ -1745,5 +1745,148 @@
       "finally",
       "after"
     ]
+  },
+  "authored_cleanup/success": {
+    "source": "authored_cleanup/startup.py",
+    "steps": [
+      [["acquire"], ["acquire"]],
+      [["configure"], ["configure"]],
+      [["work"], ["work"]],
+      [["release"], ["release"]],
+      [["commit"], ["commit"]],
+      [["close"], ["close"]]
+    ],
+    "batches": [
+      {"acquire": "lease"},
+      {"configure": "ok"},
+      {"work": "ok"},
+      {"release": "ok"},
+      {"commit": "ok"},
+      {"close": "ok"}
+    ],
+    "result": ["ready", "worked", "released", "child done"]
+  },
+  "authored_cleanup/setup_failure": {
+    "source": "authored_cleanup/startup.py",
+    "steps": [
+      [["acquire"], ["acquire"]],
+      [["configure"], ["configure"]],
+      [["release"], ["release"]],
+      [["rollback"], ["rollback"]],
+      [["close"], ["close"]]
+    ],
+    "batches": [
+      {"acquire": "lease"},
+      {"configure": "fail"},
+      {"release": "ok"},
+      {"rollback": "ok"},
+      {"close": "ok"}
+    ],
+    "result": ["released", "child done", "setup failed"]
+  },
+  "authored_cleanup/child_failure": {
+    "source": "authored_cleanup/startup.py",
+    "steps": [
+      [["acquire"], ["acquire"]],
+      [["configure"], ["configure"]],
+      [["work"], ["work"]],
+      [["release"], ["release"]],
+      [["rollback"], ["rollback"]],
+      [["close"], ["close"]]
+    ],
+    "batches": [
+      {"acquire": "lease"},
+      {"configure": "ok"},
+      {"work": "fail"},
+      {"release": "ok"},
+      {"rollback": "ok"},
+      {"close": "ok"}
+    ],
+    "result": ["ready", "released", "child done", "child failed"]
+  },
+  "authored_cleanup/cancel_startup": {
+    "source": "authored_cleanup/startup.py",
+    "steps": [
+      [["acquire"], ["acquire"]],
+      [["configure"], ["configure"]],
+      [["release"], ["release"]],
+      [[], ["release"]],
+      [["abort"], ["abort"]],
+      [["close"], ["close"]]
+    ],
+    "batches": [
+      {"acquire": "lease"},
+      {"$cancel": "stop"},
+      {"$cancel": "again"},
+      {"release": "ok"},
+      {"abort": "ok"},
+      {"$cancel": "last", "close": "ok"}
+    ],
+    "terminal": {
+      "status": "cancelled",
+      "reason": "stop",
+      "value": "[\"released\", \"child done\", \"stop\"]",
+      "error": null,
+      "interrupted_error": null,
+      "value_export_error": null
+    }
+  },
+  "authored_cleanup/cancel_work": {
+    "source": "authored_cleanup/startup.py",
+    "steps": [
+      [["acquire"], ["acquire"]],
+      [["configure"], ["configure"]],
+      [["work"], ["work"]],
+      [["release"], ["release"]],
+      [[], ["release"]],
+      [["abort"], ["abort"]],
+      [["close"], ["close"]]
+    ],
+    "batches": [
+      {"acquire": "lease"},
+      {"configure": "ok"},
+      {"$cancel": "stop"},
+      {"$cancel": "again"},
+      {"release": "ok"},
+      {"abort": "ok"},
+      {"$cancel": "last", "close": "ok"}
+    ],
+    "terminal": {
+      "status": "cancelled",
+      "reason": "stop",
+      "value": "[\"ready\", \"released\", \"child done\", \"stop\"]",
+      "error": null,
+      "interrupted_error": null,
+      "value_export_error": null
+    }
+  },
+  "authored_cleanup/cancel_commit": {
+    "source": "authored_cleanup/startup.py",
+    "steps": [
+      [["acquire"], ["acquire"]],
+      [["configure"], ["configure"]],
+      [["work"], ["work"]],
+      [["release"], ["release"]],
+      [["commit"], ["commit"]],
+      [[], ["commit"]],
+      [["close"], ["close"]]
+    ],
+    "batches": [
+      {"acquire": "lease"},
+      {"configure": "ok"},
+      {"work": "ok"},
+      {"release": "ok"},
+      {"$cancel": "stop"},
+      {"$cancel": "again", "commit": "ok"},
+      {"close": "ok"}
+    ],
+    "terminal": {
+      "status": "cancelled",
+      "reason": "stop",
+      "value": "[\"ready\", \"worked\", \"released\", \"child done\", \"stop\"]",
+      "error": null,
+      "interrupted_error": null,
+      "value_export_error": null
+    }
   }
 }

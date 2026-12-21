@@ -9,9 +9,12 @@ import {
   MontyTypingError,
   NOT_HANDLED,
 } from '@pydantic/monty'
+import acknowledgement from '../../monty/tests/fixtures/concurrency/authored_cleanup/acknowledgement.py?raw'
 import helper from '../../monty/tests/fixtures/concurrency/authored_cleanup/cleanup.py?raw'
 import driver from '../../monty/tests/fixtures/concurrency/authored_cleanup/driver.py?raw'
 import invalid from '../../monty/tests/fixtures/concurrency/authored_cleanup/invalid.py?raw'
+import startup from '../../monty/tests/fixtures/concurrency/authored_cleanup/startup.py?raw'
+import cases from '../../../tools/concurrency/cases.json?raw'
 import { t } from './assertions.js'
 import { isWasm } from './env.js'
 import { setupPool } from './helpers.js'
@@ -20,10 +23,42 @@ const { run, pool } = setupPool()
 const os = (name: string, args: unknown[]) =>
   name === 'Path.read_text' && args[0] === '/cleanup.py' ? helper : NOT_HANDLED
 
-test('the imported cleanup library rejects a callback requiring an argument', async () => {
-  const error = await t.throwsAsync(() => run(invalid, { typeCheck: true, os }), { instanceOf: MontyTypingError })
-  t.regex(error.message, /invalid-argument-type/)
-  t.regex(error.message, /Cleanup\.defer/)
+test('the imported library checks both cleanup and child callback signatures', async () => {
+  const error = await t.throwsAsync(() => run(invalid, { typeCheck: true, typeCheckFormat: 'concise', os }), {
+    instanceOf: MontyTypingError,
+  })
+  const diagnostics = error.display().trim().split('\n')
+  t.is(diagnostics.length, 2)
+  t.regex(diagnostics[0], /invalid-argument-type.*Cleanup\.defer/)
+  t.regex(diagnostics[1], /invalid-argument-type.*Workers\.start/)
+})
+
+for (const scenario of ['success', 'setup_failure', 'child_failure']) {
+  test(`typed child startup and cleanup on ${scenario}`, async () => {
+    const { batches, result } = JSON.parse(cases)[`authored_cleanup/${scenario}`]
+    const calls: string[] = []
+    const output = await run(startup, {
+      typeCheck: true,
+      os,
+      externalLookup: {
+        exchange: async (label: string) => {
+          const reply = batches[calls.length][label]
+          calls.push(label)
+          return reply
+        },
+      },
+    })
+    t.deepEqual(calls, batches.flatMap(Object.keys))
+    t.deepEqual(JSON.parse(String(output)), result)
+  })
+}
+
+test('the child must acknowledge startup exactly once', async () => {
+  t.deepEqual(await run(acknowledgement, { typeCheck: true, os }), [
+    'child exited before startup',
+    'duplicate startup acknowledgement',
+    'stopped before startup',
+  ])
 })
 
 // Check the library body, too. Checking an import only verifies the calling code.

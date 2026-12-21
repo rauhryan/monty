@@ -1,9 +1,10 @@
 //! Public async acceptance transport: no guest prelude or source rewriting.
-use std::{collections::HashSet, env, fs};
+use std::{collections::HashSet, env, fs, path::Path};
 
 use monty::{Dump, MontyRepl, ReplProgress, Session, SessionRef, dump};
 use monty_types::{
-    CompileOptions, ExtFunctionResult, MontyException, MontyObject, PrintWriter, ResourceTracker,
+    CompileOptions, ExtFunctionResult, ModuleFile, MontyException, MontyObject, OsFunctionCall, PrintWriter,
+    ResourceTracker,
     unstable::{MontyGraph, MontyNode, NodeId, graph_parts},
 };
 use serde_json::{Value, json};
@@ -14,12 +15,24 @@ fn start(source: &str) -> ReplProgress {
         ResourceTracker::default(),
         CompileOptions::default(),
     );
-    repl.feed_start(
-        &fs::read_to_string(source).unwrap(),
-        vec![("exchange".into(), MontyObject::function("exchange", None))],
-        PrintWriter::Stdout,
-    )
-    .unwrap()
+    let progress = repl
+        .feed_start(
+            &fs::read_to_string(source).unwrap(),
+            vec![("exchange".into(), MontyObject::function("exchange", None))],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    // Serve only the fixture's cleanup library. Never resolve a guest-supplied path on disk.
+    let ReplProgress::OsCall(call) = progress else {
+        return progress;
+    };
+    assert!(matches!(&call.function_call, OsFunctionCall::Import(args) if args.module == "cleanup"));
+    let file = ModuleFile {
+        path: "/cleanup.py".to_owned(),
+        source: fs::read_to_string(Path::new(source).with_file_name("cleanup.py")).unwrap(),
+    };
+    call.resume(ExtFunctionResult::ModuleFile(file), PrintWriter::Stdout)
+        .unwrap()
 }
 
 fn resume(progress: ReplProgress, batch: &Value) -> ReplProgress {
