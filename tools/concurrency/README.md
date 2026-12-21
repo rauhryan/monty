@@ -139,6 +139,32 @@ Never relabel a dirty candidate as frozen, regenerate a historical fixture with 
 The [asynccontextmanager contract](asynccontextmanager.md) is a focused suite in this runner for the generator-backed async adapter.
 It reuses this build/replay infrastructure without changing the existing public-async expectations.
 
+## Child startup and cleanup
+
+The [Python library](../../crates/monty/tests/fixtures/concurrency/authored_cleanup/cleanup.py) starts a child in an AnyIO task group.
+The parent waits on an `asyncio.Queue` for the child's acknowledgement.
+A child failure interrupts the group owner. A child that returns without signalling or signals twice raises a startup error.
+If the child cancels itself before signalling, the group leaves its parent waiting.
+The library passes the cancellation through the queue so the parent can raise the same exception.
+
+The [caller](../../crates/monty/tests/fixtures/concurrency/authored_cleanup/startup.py) registers release as soon as acquisition succeeds.
+The parent chooses its callbacks after the group drains. Both replay hosts serve the same `cleanup.py` at import time.
+The [host scripts](cases.json) check the following calls in order.
+
+| Outcome                              | Calls after acquisition and configuration |
+| ------------------------------------ | ----------------------------------------- |
+| Success                              | work, release, commit, close              |
+| Configuration fails before readiness | release, rollback, close                  |
+| Child fails after readiness          | work, release, rollback, close            |
+| Host cancels during configuration    | release, abort, close                     |
+| Host cancels during work             | release, abort, close                     |
+| Host first cancels during commit     | work, release, commit, close              |
+
+In the last case, the child has already finished and the parent has selected its success actions.
+The host answers the pending commit once. The guest finishes closing before it sees cancellation.
+In every cancellation case a second request leaves the first reason intact.
+Run [cross-worker replay](#run) to compare every wait with uninterrupted execution.
+
 ## Upstream AnyIO probe
 
 `probe_anyio.py` compares installed AnyIO 4.14.2 with Monty using the public Node sessions.

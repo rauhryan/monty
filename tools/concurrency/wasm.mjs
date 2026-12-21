@@ -1,6 +1,7 @@
 // Actual Rust Wasm worker, fresh instance in every process; no guest scheduler.
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { WASIShim } from '../../crates/monty-js/node_modules/@bytecodealliance/preview2-shim/dist/common/instantiation.js'
 import { instantiate } from '../../crates/monty-js/dist/worker/component/monty.component.js'
 
@@ -113,6 +114,13 @@ assert.equal(dispatch({tag:'configure',val:{scriptName:'concurrent_io.py',typeCh
 let event
 if (mode === 'start' || mode === 'run') {
   event = feed(await readFile(source,'utf8'), [{name:'exchange',value:0}], [{tag:'function',val:{name:'exchange'}}])
+  if (event.tag === 'os-call') {
+    const { functionName, args, values, callId } = event.val
+    assert.equal(functionName, 'import')
+    assert.deepEqual(values.nodes[args[0]], {tag:'text', val:'cleanup'})
+    const file = {path:'/cleanup.py', source:await readFile(join(dirname(source),'cleanup.py'),'utf8')}
+    event = dispatch({tag:'resume-call',val:{callId,outcome:{tag:'module-file',val:file},values:{nodes:[]}}})
+  }
 } else {
   event = dispatch({tag:'load',val:new Uint8Array(await readFile(source))})
   assert(['ok','resolve-futures','function-call'].includes(event.tag))
