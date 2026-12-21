@@ -34,7 +34,19 @@ try {
           return sources.get(args[0]) ?? NOT_HANDLED
         },
       }
-      if (name === 'resource_wait') {
+      if (name === 'typed_forced_close') {
+        const labels = []
+        let snap = await session.feedStart(code, options)
+        while (snap instanceof FunctionSnapshot && snap.functionName === 'exchange') {
+          labels.push(snap.args[0])
+          const id = snap.callId
+          snap = await snap.resumeFuture()
+          if (!(snap instanceof FutureSnapshot)) throw new Error('expected a host wait')
+          snap = await snap.resume([{ callId: id, value: 'ok' }])
+        }
+        if (!(snap instanceof MontyComplete)) throw new Error('forced close did not finish')
+        results[name] = { attempts, reads, output: { labels, events: JSON.parse(snap.output) } }
+      } else if (name === 'resource_wait') {
         let snap = await session.feedStart(code, {
           ...options,
           externalLookup: { host_wait: () => 'host reply' },

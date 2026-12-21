@@ -389,7 +389,8 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 - **Load only dumps this host produced.**
     Monty checks the header, size and some structural invariants, but these checks cannot make an untrusted dump safe.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
-    This pre-release fork writes and accepts only format 66.
+    This pre-release fork writes and accepts only format 67.
+    Format 66 can contain cached AnyIO modules without the new helpers.
     Earlier fork snapshots and upstream snapshots cannot be loaded.
     Finish pending runs with the build that created them or start fresh sessions.
     The same bytes load in-process, in a subprocess and over gRPC.

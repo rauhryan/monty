@@ -1686,5 +1686,64 @@
       "interrupted_error": null,
       "value_export_error": null
     }
+  },
+  "anyio/forced_close": {
+    "source": "anyio/forced_close.py",
+    "steps": [
+      [
+        [
+          "before"
+        ],
+        [
+          "before"
+        ]
+      ],
+      [
+        [
+          "release"
+        ],
+        [
+          "release"
+        ]
+      ],
+      [
+        [
+          "after"
+        ],
+        [
+          "after"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "before": "ok"
+      },
+      {
+        "release": "ok"
+      },
+      {
+        "after": "ok"
+      }
+    ],
+    "result": [
+      "immediate",
+      "closed",
+      "finally",
+      "after",
+      "cancel",
+      "cancelled",
+      "finally",
+      "after",
+      "fail",
+      "finally",
+      "original error",
+      "after",
+      "wait",
+      "ok",
+      "closed",
+      "finally",
+      "after"
+    ]
   }
 }

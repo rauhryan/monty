@@ -206,7 +206,7 @@ impl Display for ModuleStubError {
 
 impl Error for ModuleStubError {}
 
-/// Module names reserved by the sandbox, excluding the dotted name `os.path`.
+/// Top-level module names reserved by the sandbox, excluding dotted submodules.
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.
 pub const SANDBOX_MODULE_NAMES: &[&str] = &[

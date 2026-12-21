@@ -652,8 +652,15 @@ pub enum StaticStrings {
     Astimezone,
     /// Module name for `import asyncio`.
     Asyncio,
-    /// Supplied AnyIO feasibility surface.
+    /// The supplied AnyIO subset.
     Anyio,
+    #[strum(serialize = "anyio.lowlevel")]
+    AnyioLowlevel,
+    Lowlevel,
+    AcloseForcefully,
+    Resource,
+    Checkpoint,
+    CancelShieldedCheckpoint,
     #[strum(serialize = "create_task_group")]
     CreateTaskGroup,
     #[strum(serialize = "CancelScope")]

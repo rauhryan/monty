@@ -85,7 +85,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 ## Standard library
 
 The following modules are present.
-Monty also supplies subsets of [AnyIO](anyio.md) and [Pydantic](pydantic.md).
+Monty also supplies subsets of [AnyIO](anyio.md), including [`anyio.lowlevel`](anyio.md#checkpoints), and [Pydantic](pydantic.md).
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |

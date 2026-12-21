@@ -14,7 +14,7 @@ use crate::{
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
-    modules::{collections, contextlib, functools, re, typing},
+    modules::{anyio, collections, contextlib, functools, re, typing},
     name_map::NameMap,
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
@@ -32,6 +32,12 @@ pub(crate) enum FrozenFunction {
     /// Call an authored async function and admit it into the existing group.
     #[serde(rename = "anyio.TaskGroup.start_soon")]
     AnyioStartSoon,
+    #[serde(rename = "anyio.aclose_forcefully")]
+    AcloseForcefully,
+    #[serde(rename = "anyio.lowlevel.checkpoint")]
+    Checkpoint,
+    #[serde(rename = "anyio.lowlevel.cancel_shielded_checkpoint")]
+    CancelShieldedCheckpoint,
     /// Durable host continuation adapted to the ordinary task scheduler.
     #[serde(rename = "asyncio._host_continuation")]
     HostContinuation,
@@ -278,6 +284,9 @@ impl FrozenFunction {
             Self::DescriptorMatch => descriptor::MATCH_SOURCE,
             Self::DescriptorMatchClass => descriptor::MATCH_CLASS_SOURCE,
             Self::DescriptorHasattr => descriptor::HASATTR_SOURCE,
+            Self::AcloseForcefully => anyio::ACLOSE_FORCEFULLY_SOURCE,
+            Self::Checkpoint => anyio::CHECKPOINT_SOURCE,
+            Self::CancelShieldedCheckpoint => anyio::CANCEL_SHIELDED_CHECKPOINT_SOURCE,
             Self::AnyioStartSoon => {
                 "def start_soon(group, func, args, check, create):\n    check(group)\n    create(group, func(*args))\n    return None\n"
             }

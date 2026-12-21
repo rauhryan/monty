@@ -1,4 +1,4 @@
-//! Bounded supplied AnyIO authoring slice over the public asyncio scheduler.
+//! AnyIO task groups, cancellation scopes and cleanup over the asyncio scheduler.
 //! Lexical cancellation scopes use task/run-owned native scheduler ancestry.
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Named identities persist in captured module values and frozen frames.
-#[monty_macros::explicit_discriminants(checksum = 0x03e9_b159_2526_848c)]
+#[monty_macros::explicit_discriminants(checksum = 0x3707_4a11_9d77_eb7a)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum AnyioFunctions {
@@ -26,14 +26,22 @@ pub(crate) enum AnyioFunctions {
     ScopeEnter = 4,
     ScopeExit = 5,
     GetCancelledExcClass = 6,
+    AcloseForcefully = 7,
+    Checkpoint = 8,
+    CancelShieldedCheckpoint = 9,
 }
 
-/// Supply the bounded group and lexical scope surface.
+/// As with `os.path`, both import forms share one cached child module.
 pub(crate) fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Anyio, vm.interns);
+    let lowlevel = vm
+        .import_native(StaticStrings::AnyioLowlevel)
+        .expect("anyio.lowlevel is native");
+    module.set_attr(StaticStrings::Lowlevel, Value::Ref(lowlevel), vm);
     for (name, function) in [
         (StaticStrings::CreateTaskGroup, AnyioFunctions::CreateTaskGroup),
         (StaticStrings::CancelScope, AnyioFunctions::CancelScope),
+        (StaticStrings::AcloseForcefully, AnyioFunctions::AcloseForcefully),
         (
             StaticStrings::GetCancelledExcClass,
             AnyioFunctions::GetCancelledExcClass,
@@ -43,6 +51,32 @@ pub(crate) fn create_module(vm: &mut VM<'_>) -> Module {
     }
     module
 }
+
+/// The two checkpoints delegate to the same sleep and scope operations as guest code.
+pub(crate) fn create_lowlevel_module(vm: &mut VM<'_>) -> Module {
+    let mut module = Module::new(StaticStrings::AnyioLowlevel, vm.interns);
+    for (name, function) in [
+        (StaticStrings::Checkpoint, AnyioFunctions::Checkpoint),
+        (
+            StaticStrings::CancelShieldedCheckpoint,
+            AnyioFunctions::CancelShieldedCheckpoint,
+        ),
+    ] {
+        module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Anyio(function)), vm);
+    }
+    module
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "aclose_forcefully", style = def)]
+struct AcloseForcefullyArgs {
+    resource: Value,
+}
+
+/// Report Python signature errors for both zero-argument coroutine functions.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = def)]
+struct CheckpointArgs {}
 
 /// Bind both direct and extracted methods without retaining borrowed arguments.
 #[derive(FromArgs)]
@@ -80,6 +114,25 @@ struct ScopeExitArgs {
 /// Dispatch authoring calls into native group and lexical scope state.
 pub(crate) fn call(vm: &mut VM<'_>, function: AnyioFunctions, args: ArgValues) -> RunResult<CallResult> {
     match function {
+        AnyioFunctions::AcloseForcefully => {
+            let AcloseForcefullyArgs { resource } = AcloseForcefullyArgs::from_args(args, vm)?;
+            let scope = Value::ModuleFunction(ModuleFunctions::Anyio(AnyioFunctions::CancelScope));
+            vm.frozen_awaitable(FrozenFunction::AcloseForcefully, vec![resource, scope], false)
+                .map(CallResult::Value)
+        }
+        AnyioFunctions::Checkpoint => {
+            CheckpointArgs::from_args(args, vm, "checkpoint")?;
+            let sleep = Value::ModuleFunction(ModuleFunctions::Asyncio(AsyncioFunctions::Sleep));
+            vm.frozen_awaitable(FrozenFunction::Checkpoint, vec![sleep], false)
+                .map(CallResult::Value)
+        }
+        AnyioFunctions::CancelShieldedCheckpoint => {
+            CheckpointArgs::from_args(args, vm, "cancel_shielded_checkpoint")?;
+            let sleep = Value::ModuleFunction(ModuleFunctions::Asyncio(AsyncioFunctions::Sleep));
+            let scope = Value::ModuleFunction(ModuleFunctions::Anyio(AnyioFunctions::CancelScope));
+            vm.frozen_awaitable(FrozenFunction::CancelShieldedCheckpoint, vec![sleep, scope], false)
+                .map(CallResult::Value)
+        }
         AnyioFunctions::CreateTaskGroup => {
             args.check_zero_args("create_task_group", vm.heap)?;
             Ok(CallResult::Value(vm.new_task_group(true)))
@@ -155,3 +208,22 @@ pub(crate) fn check_group(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRes
     vm.check_group_admission(*id)?;
     Ok(CallResult::Value(Value::None))
 }
+
+/// Enter the cancelled scope when the coroutine runs, in the task doing the close.
+pub(crate) const ACLOSE_FORCEFULLY_SOURCE: &str = "
+async def aclose_forcefully(resource, CancelScope):
+    with CancelScope() as closing:
+        closing.cancel()
+        await resource.aclose()
+";
+
+pub(crate) const CHECKPOINT_SOURCE: &str = "
+async def checkpoint(sleep):
+    await sleep(0)
+";
+
+pub(crate) const CANCEL_SHIELDED_CHECKPOINT_SOURCE: &str = "
+async def cancel_shielded_checkpoint(sleep, CancelScope):
+    with CancelScope(shield=True):
+        await sleep(0)
+";

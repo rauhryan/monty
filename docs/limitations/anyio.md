@@ -1,8 +1,33 @@
 # Supplied `anyio` subset
 
-`import anyio` provides a supplied subset rather than the upstream AnyIO distribution.
+Monty supplies `anyio` and `anyio.lowlevel` on both native and Wasm workers.
+Imports under `anyio` never fall back to files from another installation.
 Use the supported [asyncio entry](asyncio.md#module-surface); `anyio.run` is absent.
 The type checker includes stubs for this subset.
+
+## Forced close
+
+`await anyio.aclose_forcefully(resource)` calls `resource.aclose()` once inside an already cancelled scope.
+Code before the first checkpoint runs. An unshielded checkpoint delivers cancellation.
+The scope suppresses its own cancellation on exit, so the caller can continue.
+Other exceptions propagate unchanged.
+
+If cleanup must wait for a host reply, enter `CancelScope(shield=True)` before making the call.
+A host must still answer it, even during forced close.
+The helper sets no deadline.
+
+AnyIO 4.14.2 annotates the argument as `anyio.abc.AsyncResource`.
+Monty checks for an `async def aclose(self) -> None` method.
+A class can satisfy that requirement without inheriting from a base class.
+A synchronous method returning `None` fails type checking.
+
+## Checkpoints
+
+`await anyio.lowlevel.checkpoint()` gives other ready tasks a turn and checks for cancellation.
+`await anyio.lowlevel.cancel_shielded_checkpoint()` gives them a turn inside a temporary shield.
+It leaves a pending guest cancellation for the next unshielded checkpoint.
+Neither helper clears host termination. Both use [asyncio.sleep(0)](asyncio.md) and take no arguments.
+`checkpoint_if_cancelled` is unavailable.
 
 ## Task-group restrictions
 
@@ -41,7 +66,10 @@ It can run synchronous code and install cleanup before the first checkpoint, suc
 Awaiting a task handle is a checkpoint even if its result is ready.
 A lexical shield masks ancestor guest scopes, including inherited group ancestry, but never its own cancellation.
 Group children inherit ancestry through the group scope, excluding temporary scopes entered later by their owner.
-Native Tasks inherit the creator's current ancestry; ending an inherited shield wakes newly cancellable blocked waits.
+A task created with `asyncio.create_task` inherits the creator's active scopes in Monty.
+Cancelling one of those scopes can prevent the child from starting, even if the parent later shields its own checkpoint.
+On CPython with AnyIO 4.14.2, a task created directly with `asyncio.create_task` does not join the scope.
+Ending an inherited shield wakes newly cancellable blocked waits.
 Exiting the shield exposes pending ancestor cancellation at the next checkpoint.
 Native automatic finally protection does not mask guest level cancellation; yielding guest-cancelled cleanup must
 explicitly enter a shield. Group exits still drain admitted children before releasing their owner.

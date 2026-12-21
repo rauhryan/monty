@@ -32,7 +32,7 @@ COLLECTIONS_ERROR = "ModuleNotFoundError: No module named 'collections.abc'; 'co
 ASYNC_FOR_ERROR = 'NotImplementedError: The monty syntax parser does not yet support async for loops'
 BLOCKERS = {
     'package': ABC_ERROR,
-    'ordinary_resource': "ImportError: cannot import name 'aclose_forcefully' from 'anyio' (unknown location)",
+    'unsupported_member': "ImportError: cannot import name 'get_all_backends' from 'anyio' (unknown location)",
     'absolute_resource': "ModuleNotFoundError: No module named 'anyio._core'; 'anyio' is not a package",
     'eventloop': THREADING_ERROR,
     'tasks': COLLECTIONS_ERROR,
@@ -231,6 +231,23 @@ def public_contract():
     return program.read_text(), reference, monty
 
 
+def forced_close_contract():
+    """Use the same host script and expected events as the cross-worker test."""
+    case = strict_json(Path(__file__).with_name('cases.json').read_text())['anyio/forced_close']
+    program = Path(__file__).resolve().parents[2] / 'crates/monty/tests/fixtures/concurrency' / case['source']
+    labels = []
+
+    async def exchange(label):
+        labels.append(label)
+        await asyncio.sleep(0)
+        return 'ok'
+
+    trace = strict_json(run_path(str(program), init_globals={'exchange': exchange})['trace'])
+    if not equal(trace, case['result']) or [{label: 'ok'} for label in labels] != case['batches']:
+        raise RuntimeError(f'CPython forced close changed: {labels}, {trace}')
+    return program.read_text(), {'labels': labels, 'events': trace}
+
+
 def isolated(files):
     """Run original function bodies with only the globals they use at runtime."""
     prelude = """from __future__ import annotations
@@ -288,8 +305,9 @@ def package_probes(args, files, report):
     # imports still resolve normally, so this only diagnoses initial blockers.
     package = {
         'resolution': "import anyio\n[hasattr(anyio, 'CancelScope'), hasattr(anyio, 'get_all_backends'), getattr(anyio, '__file__', None)]",
-        'ordinary_resource': 'from anyio import aclose_forcefully',
-        'typed_ordinary_resource': 'from anyio import aclose_forcefully',
+        'unsupported_member': 'from anyio import get_all_backends',
+        'typed_unsupported_member': 'from anyio import get_all_backends',
+        'typed_unsupported_child': 'import anyio._core',
         'absolute_resource': 'from anyio._core._resources import aclose_forcefully',
         'package': 'import upstream\nupstream.get_all_backends()',
         'typed_package_valid': """from upstream import aclose_forcefully
@@ -360,6 +378,7 @@ def main():
         cases, adapter_files, adapter_cases = package_probes(args, files, report)
     if args.case in (None, 'public'):
         cases['typed_public'], report['cpython_public'], public_expected = public_contract()
+        cases['typed_forced_close'], report['cpython_forced_close'] = forced_close_contract()
         if args.backend == 'cpython':
             print(json.dumps(report))
             return
@@ -380,6 +399,8 @@ def main():
         for name, result in results.items():
             if name == 'typed_public':
                 passed = not result['attempts'] and equal(result.get('output'), public_expected)
+            elif name == 'typed_forced_close':
+                passed = not result['attempts'] and equal(result.get('output'), report['cpython_forced_close'])
             elif name in TRACES:
                 passed = 'output' in result and equal(strict_json(result['output']), TRACES[name])
             elif name.startswith('resource_'):
@@ -417,10 +438,14 @@ def main():
                         '/upstream/abc/_resources.py',
                     }.issubset(reads)
                 )
-            elif name == 'typed_ordinary_resource':
+            elif name == 'typed_unsupported_child':
+                passed = not result['attempts'] and result.get('diagnostics', '').splitlines() == [
+                    'main.py:1:8: error[import-not-found] Cannot resolve imported module `anyio._core`'
+                ]
+            elif name == 'typed_unsupported_member':
                 passed = (
                     result.get('diagnostics', '').splitlines()
-                    == ['main.py:1:19: error[missing-module-member] Module `anyio` has no member `aclose_forcefully`']
+                    == ['main.py:1:19: error[missing-module-member] Module `anyio` has no member `get_all_backends`']
                     and not result['attempts']
                 )
             elif name == 'resolution':
@@ -430,7 +455,7 @@ def main():
             else:
                 result['expected_error'] = BLOCKERS[name]
                 passed = result.get('error') == BLOCKERS[name]
-                if name in ('ordinary_resource', 'absolute_resource'):
+                if name in ('unsupported_member', 'absolute_resource'):
                     passed = passed and not result['attempts']
                 if name == 'package':
                     passed = passed and result['reads'] == PACKAGE_READS

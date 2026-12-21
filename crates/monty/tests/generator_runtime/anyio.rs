@@ -438,3 +438,34 @@ asyncio.run(main())
         MontyObject::list(vec![MontyObject::string("cancel"), MontyObject::string("value")])
     );
 }
+
+/// Invalid calls must fail before creating a coroutine or retaining the argument.
+#[test]
+fn anyio_helper_signatures() {
+    let output = checked_run(
+        r#"
+from anyio import aclose_forcefully
+from anyio.lowlevel import checkpoint, cancel_shielded_checkpoint
+
+token = []
+token.append(token)
+for fn, name in [(checkpoint, 'checkpoint'), (cancel_shielded_checkpoint, 'cancel_shielded_checkpoint')]:
+    try:
+        fn(token)
+        assert False
+    except TypeError as exc:
+        assert str(exc) == name + '() takes 0 positional arguments but 1 was given'
+    try:
+        fn(shield=token)
+        assert False
+    except TypeError as exc:
+        assert str(exc) == name + "() got an unexpected keyword argument 'shield'"
+try:
+    aclose_forcefully()
+    assert False
+except TypeError as exc:
+    assert str(exc) == "aclose_forcefully() missing 1 required positional argument: 'resource'"
+"#,
+    );
+    assert_eq!(output.counts["token"], 2);
+}
