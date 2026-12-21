@@ -63,9 +63,9 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 66;
+pub const DUMP_VERSION: u16 = 67;
 
-/// Format 65 can contain references to the retired private queue functions.
+/// Format 66 cached AnyIO modules without the lowlevel module or forced-close helper.
 pub const MIN_SUPPORTED_DUMP_VERSION: u16 = DUMP_VERSION;
 
 // The supported range must be non-empty, and must exclude zero

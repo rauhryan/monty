@@ -12,5 +12,11 @@
   "suppressed",
   "own cancellation",
   "handled",
-  "after"
+  "after",
+  "ready",
+  "resumed",
+  "ready under shield",
+  { "cpython": "child ran", "monty": "child cancelled" },
+  "nested shield",
+  "pending suppressed"
 ]

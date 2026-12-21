@@ -19,11 +19,12 @@ Describe the supplied AnyIO and contextlib subsets, including positional task ar
  csv: 3.0-
  dataclasses: 3.7-
 --- /dev/null
-+++ b/anyio.pyi
-@@ -0,0 +1,43 @@
++++ b/anyio/__init__.pyi
+@@ -0,0 +1,49 @@
 +from asyncio import CancelledError
 +from collections.abc import Callable, Coroutine
 +from typing import Any, ParamSpec, Protocol, Self, final
++from . import lowlevel as lowlevel
 +
 +_P = ParamSpec('_P')
 +
@@ -64,6 +65,16 @@ Describe the supplied AnyIO and contextlib subsets, including positional task ar
 +
 +def create_task_group() -> _TaskGroup: ...
 +def get_cancelled_exc_class() -> type[CancelledError]: ...
++
++class _AsyncClosable(Protocol):
++    async def aclose(self) -> None: ...
++
++async def aclose_forcefully(resource: _AsyncClosable) -> None: ...
+--- /dev/null
++++ b/anyio/lowlevel.pyi
+@@ -0,0 +1,2 @@
++async def checkpoint() -> None: ...
++async def cancel_shielded_checkpoint() -> None: ...
 --- /dev/null
 +++ b/contextlib.pyi
 @@ -0,0 +1,34 @@

@@ -67,8 +67,10 @@ pub(crate) enum StandardLib {
     Typing,
     /// The `asyncio` module providing the supported run, gather, Task, TaskGroup and Queue APIs.
     Asyncio,
-    /// Bounded supplied AnyIO task-group authoring surface.
+    /// AnyIO task groups, cancellation scopes and resource cleanup.
     Anyio,
+    /// The two scheduling checkpoints in `anyio.lowlevel`.
+    AnyioLowlevel,
     /// The `pathlib` module providing object-oriented filesystem paths.
     Pathlib,
     /// The `os` module: environment access, host-mediated filesystem calls and `os.path`.
@@ -149,6 +151,7 @@ impl StandardLib {
             StaticStrings::Typing => Some(Self::Typing),
             StaticStrings::Asyncio => Some(Self::Asyncio),
             StaticStrings::Anyio => Some(Self::Anyio),
+            StaticStrings::AnyioLowlevel => Some(Self::AnyioLowlevel),
             StaticStrings::Pathlib => Some(Self::Pathlib),
             StaticStrings::Os => Some(Self::Os),
             StaticStrings::OsPath | StaticStrings::Posixpath => Some(Self::OsPath),
@@ -201,6 +204,7 @@ impl StandardLib {
             Self::Typing => typing::create_module(vm),
             Self::Asyncio => asyncio::create_module(vm),
             Self::Anyio => anyio::create_module(vm),
+            Self::AnyioLowlevel => anyio::create_lowlevel_module(vm),
             Self::Pathlib => pathlib::create_module(vm),
             Self::Os => os::create_module(vm),
             Self::OsPath => os_path::create_module(vm),
@@ -247,6 +251,7 @@ impl StandardLib {
             | Self::Ast
             | Self::Sys
             | Self::Anyio
+            | Self::AnyioLowlevel
             | Self::Math
             | Self::Unicodedata
             | Self::Itertools
@@ -392,6 +397,9 @@ impl ModuleFunctions {
     pub(crate) fn module_name(self) -> &'static str {
         match self {
             Self::Asyncio(_) => "asyncio",
+            Self::Anyio(anyio::AnyioFunctions::Checkpoint | anyio::AnyioFunctions::CancelShieldedCheckpoint) => {
+                "anyio.lowlevel"
+            }
             Self::Anyio(_) | Self::AnyioCheckGroup => "anyio",
             Self::Contextmanager | Self::Closing | Self::Asynccontextmanager => "contextlib",
             Self::Collections(_) => "collections",

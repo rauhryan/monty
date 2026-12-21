@@ -165,18 +165,33 @@ MONTY_BIN=/absolute/path/to/monty python3 tools/concurrency/probe_anyio.py --cas
 
 CPython uses the installed distribution with its asyncio backend.
 Both workers use the supplied subset and must complete the example without requesting any files.
-The [expected events](../../crates/monty/tests/fixtures/concurrency/anyio/events.json) give separate results for child admission, the group failure type and reuse of a completed cancellation scope.
+The [expected events](../../crates/monty/tests/fixtures/concurrency/anyio/events.json) give separate results for child admission, the group failure type, reuse of a completed cancellation scope and scope inheritance.
 Every other event must match, including group drain, cancellation after leaving a shield and repeated delivery at the next checkpoint.
-The example also checks that the group preserves the original exception object.
+The example also checks that the group preserves the original exception object and that both checkpoint helpers give a ready task a turn.
+The task created outside the scope runs while its parent is shielded.
+Monty cancels the task created inside that scope before it starts. On CPython, the same task runs.
 
 CI checks the CPython trace with `--case public --backend cpython`.
-The [binding tests](../../crates/monty-js/__test__/anyio.spec.ts) use the same source and expectations on native, Node Wasm and Chromium and check four invalid calls.
+The [binding tests](../../crates/monty-js/__test__/anyio.spec.ts) use the same source and expectations on native, Node Wasm and Chromium.
+They reject invalid task, scope, checkpoint and close arguments.
+
+The [forced-close fixture](../../crates/monty/tests/fixtures/concurrency/anyio/forced_close.py) uses a resource with an async `aclose` method.
+It exercises an immediate return, an unshielded checkpoint, a failure and a shielded host wait.
+CPython and both workers must report the same events and request `before`, `release` and `after` exactly once, in that order.
+The replay job restores each wait on the other worker.
+The binding tests also check imports and argument types after restoring the last wait.
+
+The helpers use Monty's existing Python scope and sleep operations.
+The reference is [AnyIO 4.14.2](https://github.com/agronholm/anyio/tree/4.14.2/src/anyio) by Alex Grönholm, distributed under the MIT license.
+The workers ship no AnyIO package files or test adapter.
+The isolated and adapted cases below use the installed sources only during comparison.
 
 The separate [cancellation fixture](../../crates/monty/tests/fixtures/concurrency/anyio/cancellation.py) starts with two pending calls, `work` and `control`.
 In `anyio/guest_cancel`, replying to `control` lets another task cancel the scope.
 In `anyio/host_cancel`, the host terminates the run at the same wait.
-Both paths revoke the work call and wait for a single shielded `release` reply.
-The guest case completes normally.
+Both paths revoke the work call and invoke `aclose_forcefully` in `finally`.
+Cleanup passes a shielded checkpoint and waits for a single shielded `release` reply.
+The guest case checks that the next checkpoint raises the original cancellation object and finishes normally after the scope exits.
 The host case retains the first termination reason even when the guest catches the exception and the host sends another cancellation with the reply.
 The [cross-replay command](#run) restores each wait in both directions and separately checks disposal.
 
@@ -226,7 +241,8 @@ A second caller passing `1` gets `invalid-argument-type` for the installed funct
 
 ### Full-package blockers
 
-1. **Import resolution.** With all installed files available under `/anyio`, `from anyio import aclose_forcefully` raises `ImportError` before any host file read.
+1. **Import resolution.** With all installed files available under `/anyio`, `from anyio import aclose_forcefully` resolves to the supplied helper.
+    Importing the unsupported `get_all_backends` raises `ImportError` before any host file read.
     The absolute import `from anyio._core._resources import aclose_forcefully` also performs zero reads and reports that `anyio` is not a package.
     Loading the initializer under its canonical name requires resolving this collision while preserving programs that use the supplied subset.
 1. **Initializer dependencies.** The aliased initializer first reaches `from abc import abstractmethod`.
@@ -238,8 +254,8 @@ A second caller passing `1` gets `invalid-argument-type` for the installed funct
 1. **Async cleanup backend.** The upstream `_tasks` source first fails at `collections.abc`.
     Parsing the asyncio backend requires `async for`; `async_for` reproduces the syntax gap.
     Once parsing succeeds, compare backend dependencies against `missing_asyncio_attributes`, including `asyncio.get_running_loop` and `Task.add_done_callback`, before attempting to run the backend.
-1. **Typing.** Canonical `anyio` uses Monty's bundled subset stub, which omits both `get_all_backends` and `aclose_forcefully`.
-    The `typed_ordinary_resource` case checks that `from anyio import aclose_forcefully` reports `missing-module-member` before reading files.
+1. **Typing.** Canonical `anyio` uses Monty's bundled subset stubs.
+    The `typed_unsupported_member` and `typed_unsupported_child` cases check that the checker rejects `get_all_backends` and `anyio._core` before requesting any files.
     Package resolution and typing must select the same sources before checking valid and invalid callers of the full package.
 
 To use the existing concurrency transport without the JS bindings, export the isolated cases and their CPython results to a new directory.

@@ -1,6 +1,7 @@
 from asyncio import CancelledError
 from collections.abc import Callable, Coroutine
 from typing import Any, ParamSpec, Protocol, Self, final
+from . import lowlevel as lowlevel
 
 _P = ParamSpec('_P')
 
@@ -41,3 +42,8 @@ class _TaskGroup:
 
 def create_task_group() -> _TaskGroup: ...
 def get_cancelled_exc_class() -> type[CancelledError]: ...
+
+class _AsyncClosable(Protocol):
+    async def aclose(self) -> None: ...
+
+async def aclose_forcefully(resource: _AsyncClosable) -> None: ...

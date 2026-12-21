@@ -1,6 +1,8 @@
 import asyncio
 
+import anyio.lowlevel
 from anyio import CancelScope, create_task_group, get_cancelled_exc_class
+from anyio.lowlevel import cancel_shielded_checkpoint, checkpoint
 
 
 async def exercise() -> list[str]:
@@ -101,6 +103,34 @@ async def exercise() -> list[str]:
     assert handled.cancel_called and not handled.cancelled_caught
     await asyncio.sleep(0)
     events.append('after')
+
+    async def marker(label: str) -> None:
+        events.append(label)
+
+    first = asyncio.create_task(marker('ready'))
+    assert not first.done()
+    await anyio.lowlevel.checkpoint()
+    assert first.done()
+    events.append('resumed')
+
+    async def scoped_child() -> str:
+        return 'child ran'
+
+    outside = asyncio.create_task(marker('ready under shield'))
+    assert not outside.done()
+    with CancelScope() as pending:
+        inside = asyncio.create_task(scoped_child())
+        pending.cancel()
+        await cancel_shielded_checkpoint()
+        assert outside.done() and inside.done()
+        events.append('child cancelled' if inside.cancelled() else inside.result())
+        with CancelScope(shield=True):
+            await checkpoint()
+            events.append('nested shield')
+        await checkpoint()
+        events.append('missed pending cancellation')
+    assert pending.cancel_called and pending.cancelled_caught
+    events.append('pending suppressed')
     return events
 
 
