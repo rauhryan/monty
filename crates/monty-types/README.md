@@ -39,6 +39,7 @@ implementation**.
 - `ModuleStub` — a dotted module path and its `.pyi` source.
   `ModuleStub::validate_module` checks a borrowed path without allocating the stub.
   `ModuleStub::new` applies the same path checks when constructing an owned stub.
+- `IMPORT_PRELUDE_MODULES` lists the sandbox modules a pool session binds with lazy imports by default.
 - `PrintStream` / `PrintWriter` / `CollectedStreams` — `print()` output
   capture, and the labelled buffer behind `PrintWriter::CollectStreams`.
 - `CompileOptions`, `ExtFunctionResult`, `NameLookupResult`, `FileMode`, and

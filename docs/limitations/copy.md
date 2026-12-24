@@ -55,7 +55,6 @@ new one through the pickle protocol.
 `deepcopy` of a `slice` also returns the same object, where CPython rebuilds it.
 Monty also shares aliases such as `Literal[[1]]` and `Annotated[int, [1]]`, which CPython rebuilds for both copy operations.
 CPython's `deepcopy` copies their lists, so changing a list in the copy changes the original only in Monty.
-Likewise, Monty shares a `StopIteration`'s mutable `.value`, which CPython copies in `deepcopy`.
 `copy.copy` of a named tuple *does* build a new object, matching CPython.
 
 The cases where sharing is CPython's behaviour too — `str`, `bytes`, `int`,

@@ -668,6 +668,11 @@ assert e_shallow is not e_orig
 assert e_shallow.args == ('orig', 123)
 assert e_shallow.custom is e_orig.custom
 
+stop = StopIteration([])
+stop_copy = copy.deepcopy(stop)
+assert stop_copy.value is stop_copy.args[0]
+assert stop_copy.value is not stop.value
+
 # Shallow copy clears __cause__ and __context__ matching CPython
 try:
     raise ValueError('cause')

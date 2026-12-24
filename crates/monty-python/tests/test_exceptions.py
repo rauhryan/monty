@@ -284,6 +284,19 @@ def test_assertion_error_annotations_disabled(pool: Monty):
     assert str(inner) == snapshot('')
 
 
+def test_assertion_error_annotations_disabled_preserves_message_object(pool: Monty):
+    code = """
+payload = []
+try:
+    assert False, payload
+except AssertionError as error:
+    same = len(error.args) == 1 and error.args[0] is payload
+same
+"""
+    with pool.checkout(assert_message_annotations=False) as session:
+        assert session.feed_run(code) is True
+
+
 def test_assertion_error_annotations_custom_limit(pool: Monty):
     # An int customizes the per-operand repr truncation length.
     with pool.checkout(assert_message_annotations=6) as session:

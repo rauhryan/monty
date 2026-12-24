@@ -63,12 +63,11 @@ users or LLMs) can see the values involved instead of a blank
 
 ## Opt-out for embedders
 
-Introspected annotations can be disabled per session, restoring CPython's empty
-message for bare asserts. This does not remove Monty's other exception
-constructor differences: with annotations disabled, an explicit assert message
-must still be a string; see [exceptions.md](exceptions.md). The retained repr
-length can also be customized (an int >= 1, in bytes; 0 means "off", not
-"retain no bytes"):
+Disable annotations for a session to get an empty `AssertionError` for a bare assertion.
+With annotations off, `assert False, obj` keeps `obj` as the sole argument in `e.args`.
+An [uncaught error](host-values.md#exception-values-and-uncaught-errors) only sends a message to the host for a string argument.
+To keep annotations and change the retained repr length, set a positive byte limit.
+A limit of zero disables annotations in Rust.
 
 - Rust: pass `CompileOptions { assert_message_annotations: AssertMessageAnnotations::Off, ..CompileOptions::default() }`
     (or `::MaxBytes(n)`, a

@@ -35,6 +35,9 @@ alongside the source and a `from <stubs> import *` line is injected, so
 checked code can reference host functions without defining them — diagnostic
 line numbers are adjusted back to the original source.
 
+`top_level_names` collects the names bound by top-level definitions, plain assignments and imports.
+The worker uses it to avoid shadowing host stubs with lazy imports.
+
 `run_with` takes a `TypeCheckContext` with host module stubs and a session's committed imports.
 Each `ModuleStub` becomes a `.pyi` module or package tree, resolved through imports rather than star-imported.
 `scan_imports` collects committed imports into a `prelude`, injected before the stubs' star import so later snippets

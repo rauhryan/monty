@@ -45,6 +45,9 @@ See also the [decimal signals](decimal.md) and [Pydantic errors](pydantic.md).
 
 ## Constructor and attribute divergences
 
+You can set and read custom exception attributes such as `exc.tag`.
+Reading `exc.__dict__` or calling `delattr(exc, 'tag')` raises `AttributeError`.
+
 These constructors store their positional arguments in `exc.args` without validating CPython's signatures.
 They do not set the following attributes in the sandbox.
 
