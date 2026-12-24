@@ -74,6 +74,23 @@ with Monty() as pool:
 
 When the `with` block on the session exits, the worker goes back to the pool and the session state is gone.
 
+## Import prelude
+
+A session starts with a lazy import of [common modules](../limitations/modules.md#import-prelude), so code that
+forgets `import json` still runs:
+
+```python
+from pydantic_monty import Monty
+
+with Monty() as pool:
+    with pool.checkout() as session:
+        print(session.feed_run("math.sqrt(json.loads('81'))"))
+        #> 9.0
+```
+
+Assignments and `inputs` rebind those names, but `external_lookup` is not asked for a name while its prelude binding stands.
+Pass `pool.checkout(import_prelude=False)` to require explicit imports.
+
 ## Getting values in
 
 There are two ways to give the sandbox values from the host.
@@ -110,8 +127,10 @@ See [importing host modules](../host-functions.md#importing-host-modules).
 
 `None`, `bool`, `int` (arbitrary precision), `float`, `complex`, `str`, `bytes`, `list`, `tuple`, `dict`, `set`, `frozenset`,
 `Ellipsis`, `NotImplemented`, `datetime.date`, `datetime.datetime`, `datetime.timedelta`, `datetime.timezone`,
-`decimal.Decimal` (exactly, as its string form), named tuples, exception instances, and the type objects of the data types Monty models (`int`, `str`, `datetime.date`, ...)
-all convert in both directions.
+`decimal.Decimal` (exactly, as its string form), named tuples and the type objects of the data types Monty models
+(`int`, `str`, `datetime.date`, ...) all convert in both directions.
+See [exception values and uncaught errors](../limitations/host-values.md#exception-values-and-uncaught-errors)
+for the restrictions on exception instances.
 Named tuples come out as [`MontyNamedTuple`][pydantic_monty.MontyNamedTuple], one tuple class shared by every
 sandbox named-tuple type, with the type name in `_type_name`.
 Builtin functions and other type objects come out as a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy]
@@ -395,7 +414,8 @@ with Monty() as pool:
 ```
 
 `display()` also takes `'traceback'` (the default, a full CPython-style traceback) and `'msg'`.
-`exc.exception()` returns the inner exception as a native Python exception object.
+`exc.exception()` reconstructs a Python exception from the
+[uncaught error](../limitations/host-values.md#exception-values-and-uncaught-errors).
 
 After `MontyCrashedError`, use a fresh checkout; the pool replaces the worker.
 The error includes the worker's fatal message and exit status when available.

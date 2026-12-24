@@ -192,7 +192,7 @@ impl<'h> VM<'h> {
     ) -> Result<Poll<Value>, RunError> {
         let mut awaiter_guard = DropGuard::new(awaiter, self);
         let this = awaiter_guard.ctx();
-        if let Some(value) = poll_settled_gather(&gather, this.heap)? {
+        if let Some(value) = poll_settled_gather(&gather, this)? {
             Ok(Poll::Ready(value))
         } else {
             if let Some((owner, false)) = this.gather_lifetime_context()
@@ -263,7 +263,7 @@ impl<'h> VM<'h> {
                     }
                 }
                 Err(mut err) => {
-                    err.materialize_object(self.heap);
+                    err.materialize_object(self);
                     loop {
                         let failed = stack.pop().expect("failed commit");
                         let (child_id, slot) = (failed.gather, failed.parent_slot);
@@ -286,7 +286,7 @@ impl<'h> VM<'h> {
         match outcome {
             Ok(poll) => Ok(poll),
             Err(mut err) => {
-                err.materialize_object(self.heap);
+                err.materialize_object(self);
                 self.unwind_gather_commits(stack, &err);
                 Err(err)
             }
@@ -442,7 +442,7 @@ impl<'h> VM<'h> {
                 poll
             }
             HeapReadOutput::GatherFuture(child_gather) => {
-                if let Some(value) = poll_settled_gather(&child_gather, self.heap)? {
+                if let Some(value) = poll_settled_gather(&child_gather, self)? {
                     Poll::Ready(value)
                 } else {
                     drop(child_gather);
@@ -503,7 +503,7 @@ impl<'h> VM<'h> {
     }
 
     fn gather_error_value(&mut self, error: &mut RunError) -> Value {
-        error.materialize_object(self.heap);
+        error.materialize_object(self);
         let RunError::Exc(exception) = error else {
             unreachable!("catchable gather failure")
         };
@@ -643,7 +643,7 @@ impl<'h> VM<'h> {
                 ) else {
                     unreachable!("failed future")
                 };
-                error.materialize_object(this.heap);
+                error.materialize_object(this);
                 let raised = error.clone_with_heap(this.heap);
                 // drop-lint: ignore drop asyncio::ExternalFutureState --
                 // The cached error was moved out above, leaving an empty Pending state.
@@ -732,7 +732,7 @@ impl<'h> VM<'h> {
     /// for an awaitable that had already settled or could not start.
     pub(crate) fn settle_task_handle(&mut self, handle: HeapId, mut state: TaskFutureState) {
         if let TaskFutureState::Failed(e) = &mut state {
-            e.materialize_object(self.heap);
+            e.materialize_object(self);
         }
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             unreachable!("create_task allocated a non-task handle")
@@ -1403,7 +1403,7 @@ impl<'h> VM<'h> {
             self.complete_owned_child(Err(error))?;
             return Ok(());
         }
-        error.materialize_object(self.heap);
+        error.materialize_object(self);
         let retained = self.unreceived_gather_error(task_id, &error);
         let awaiter = self.scheduler.get_task_mut(task_id).awaiter.take();
         let delivery = self.deliver_awaiter_result(awaiter, Err(error));
@@ -1795,20 +1795,18 @@ impl<'h> VM<'h> {
                 Err(_) => saved.drop_with(this),
             }
         }
+        if let Err(error) = &mut result {
+            error.materialize_object(this);
+        }
         let ExternalFutureState::Pending { awaiter } = &future.get(this.heap).state else {
             unreachable!("host future settled twice")
         };
         let owner = this.scheduler.gather_externals.remove(&call);
-        let retained = if let Err(error) = &mut result {
-            error.materialize_object(this.heap);
-            match error {
-                RunError::Exc(exc) if owner.is_some() && !this.gather_chain_collects(awaiter.as_ref()) => {
-                    exc.object.as_ref().map(|v| v.clone_with_heap(this.heap))
-                }
-                _ => None,
+        let retained = match &result {
+            Err(RunError::Exc(exc)) if owner.is_some() && !this.gather_chain_collects(awaiter.as_ref()) => {
+                exc.object.as_ref().map(|v| v.clone_with_heap(this.heap))
             }
-        } else {
-            None
+            _ => None,
         };
         let waiting = awaiter.is_some();
         drop(future);
@@ -1902,7 +1900,7 @@ impl<'h> VM<'h> {
         let mut gathered = false;
         while let Some((awaiter, mut result)) = next {
             if let Err(error) = &mut result {
-                error.materialize_object(self.heap);
+                error.materialize_object(self);
             }
             next = match awaiter {
                 Awaiter::Task(task) => {
@@ -2321,9 +2319,11 @@ impl<'h> VM<'h> {
             return None;
         };
         Some(super::scheduler::InterruptedError::capture(
-            &exc.simple,
+            exc.exc_type(),
+            exc.message(self.heap, self.interns),
             Some(*id),
             self.heap,
+            self.interns,
         ))
     }
 
@@ -2476,23 +2476,20 @@ fn check_commit_stack_growth(len: usize, capacity: usize, tracker: &ResourceTrac
 /// Shared by the `await` site and the commit walk, which face the same four
 /// states: a cached result to replay, a cached error to re-raise, an in-flight
 /// gather someone else owns, or work to do.
-fn poll_settled_gather<'h>(
-    gather: &HeapReadMut<'h, GatherFuture>,
-    heap: &mut HeapReader<'h>,
-) -> Result<Option<Value>, RunError> {
-    match &gather.get(heap).state {
+fn poll_settled_gather<'h>(gather: &HeapReadMut<'h, GatherFuture>, vm: &mut VM<'h>) -> Result<Option<Value>, RunError> {
+    match &gather.get(vm.heap).state {
         GatherState::Pending => Ok(None),
-        GatherState::Completed(value) => Ok(Some(value.clone_with_heap(heap))),
+        GatherState::Completed(value) => Ok(Some(value.clone_with_heap(vm.heap))),
         GatherState::Failed(_) => {
-            let GatherState::Failed(mut error) = mem::replace(&mut gather.get_mut(heap).state, GatherState::Pending)
+            let GatherState::Failed(mut error) = mem::replace(&mut gather.get_mut(vm.heap).state, GatherState::Pending)
             else {
                 unreachable!("failed gather")
             };
-            error.materialize_object(heap);
-            let raised = error.clone_with_heap(heap);
+            error.materialize_object(vm);
+            let raised = error.clone_with_heap(vm.heap);
             // drop-lint: ignore drop asyncio::GatherState --
             // The cached error was moved out above, leaving an empty Pending state.
-            gather.get_mut(heap).state = GatherState::Failed(error);
+            gather.get_mut(vm.heap).state = GatherState::Failed(error);
             Err(raised)
         }
         // TODO: support concurrent re-await (CPython does).

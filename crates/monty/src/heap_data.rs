@@ -17,11 +17,11 @@ use crate::{
     },
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcTypeExt, RunResult},
+    exception_private::{ExcTypeExt, ExceptionArgs, PyException, RunResult},
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
-    types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
+    types::{LazyHeapSet, LongInt, OwnedTypeRef, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -79,7 +79,7 @@ macro_rules! heap_payloads {
             Slice(inline $crate::types::Slice),
             /// An exception instance such as `ValueError('message')`.
             #[serde(rename = "X")]
-            Exception(boxed $crate::exception_private::ExceptionObject),
+            Exception(boxed $crate::exception_private::PyException),
             /// A host-backed class instance (the heap form of the wire `ClassInstance`).
             HostClass(boxed $crate::types::HostClass),
             /// The lightweight type object `type(x)` materializes for a `HostClass`
@@ -299,7 +299,6 @@ impl HeapData {
             | Self::Module(_)
             | Self::Coroutine(_)
             | Self::Generator(_)
-            | Self::Exception(_)
             | Self::GatherFuture(_)
             | Self::ExternalFuture(_)
             | Self::Task(_)
@@ -309,6 +308,8 @@ impl HeapData {
             | Self::Union(_)
             | Self::ForwardRef(_)
             | Self::TypeAdapter(_)
+            // An initially empty exception can acquire a cycle through args, attributes or chaining.
+            | Self::Exception(_)
             | Self::LruCache(_)
             | Self::Csv(_) => true,
             // Leaf types, plus iterators whose heap refs only point at leaves and so
@@ -406,7 +407,7 @@ impl HeapData {
             Self::Cell(_) => Type::Cell,
             Self::Range(_) => Type::Range,
             Self::Slice(_) => Type::Slice,
-            Self::Exception(e) => Type::from(e.exc_type()),
+            Self::Exception(e) => return e.class().borrow(),
             // An instance's type is its class object.
             Self::HostClass(instance) => return TypeRef::Class(instance.class_id()),
             Self::Instance(instance) => return TypeRef::Class(instance.class()),
@@ -683,6 +684,30 @@ fn hash_func_id(func_id: FunctionId) -> HashValue {
     let mut hasher = DefaultHasher::new();
     func_id.hash(&mut hasher);
     HashValue::new(hasher.finish())
+}
+
+impl HeapItem for PyException {
+    fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        if let OwnedTypeRef::Class(id) = self.class {
+            stack.push(id);
+        }
+        match &mut self.args {
+            ExceptionArgs::OneValue(val) => val.py_dec_ref_ids(stack),
+            ExceptionArgs::Tuple(id) => stack.push(*id),
+            _ => {}
+        }
+        if let Some(chain) = &self.chain {
+            if let Some(cause) = chain.cause {
+                stack.push(cause);
+            }
+            if let Some(context) = chain.context {
+                stack.push(context);
+            }
+        }
+        if let Some(attrs) = &mut self.attrs {
+            attrs.py_dec_ref_ids(stack);
+        }
+    }
 }
 
 impl HeapItem for LongInt {

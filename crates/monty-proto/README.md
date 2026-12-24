@@ -56,7 +56,11 @@ for the schema and the protocol rules documented alongside it.
   Version `0` is always rejected; `monty_version` is diagnostic metadata, not a compatibility check.
   `ResumeFutures.native_cancel` retains cancellation presence, including an empty reason.
   Current Rust callers use `PROTOCOL_VERSION`; cancellation-aware callers must not downgrade.
-  Version 11 incorporates upstream gRPC liveness, module-file replies and execution-clock negotiation; pre-merge peers are rejected.
+  Workers accept versions 11 and 12.
+  Version 11 includes gRPC liveness, module-file replies and execution-clock negotiation.
+  Pool clients set `Configure.import_prelude` (field 18) to true by default.
+  Omitting the field or sending false skips the lazy imports.
+  Workers that predate the field ignore it.
   Snapshot compatibility is checked separately using the dump-format version.
   WIT components require matching bindings separately; their internal Configure
   conversion uses the current version and does not negotiate protobuf capabilities.
@@ -81,15 +85,15 @@ Host construction and cloning are unbudgeted; fallible `try_push` charges any gr
 
 ## Positional writes and protocol compatibility
 
-Protocol 9 adds `OsCall.write_bytes_at` for positional binary file-object writes, including ordinary `wb` files.
+Protocol 12 adds `OsCall.write_bytes_at` for positional binary file-object writes, including ordinary `wb` files.
 `Path.write_bytes()` still uses the truncating `OsCall.write_bytes` operation.
-Protocol 7 and 8 clients remain supported: sequential `wb` writes use the original write/append calls.
+For protocol 11 clients, sequential `wb` writes use the original write/append calls.
 Binary update mode and writes away from EOF raise `NotImplementedError` before issuing filesystem calls to those clients.
 The configured client's capabilities also apply after loading a snapshot.
 A snapshot suspended on an unsupported operation is refused.
-Upgrade relays and filesystem handlers before enabling protocol 9 workers; the client/worker version check does not negotiate
-capabilities with an intermediary relay.
-Custom handlers serving protocol 9 must implement positional writes rather than substituting append or truncating writes.
+Upgrade relays and filesystem handlers before enabling protocol 12 workers.
+The client and worker do not negotiate capabilities with an intermediary relay.
+Custom handlers serving protocol 12 must implement positional writes at the requested offset.
 The built-in mounts and Python `OSAccess` implement it.
 
 ## Values are special-cased for performance

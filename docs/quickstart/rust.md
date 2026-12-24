@@ -73,6 +73,12 @@ takes the whole process down.
 That is the entire reason `monty-pool` exists: the crash kills a worker, the pool notices and replaces it, and your
 process is untouched.
 
+A pool session starts with an [import prelude](../limitations/modules.md#import-prelude) that loads common modules
+such as `json` on first use, unless `ReplConfig::import_prelude` is false.
+The in-process interpreter runs no prelude.
+Use [`MontyRepl::feed_run_unnumbered`](../api/rust/monty.md#montyrepl) with a unique script name to run setup code
+while keeping `<python-input-0>` for the first user snippet.
+
 ## Running untrusted code with `monty-pool`
 
 ```rust,no_run
@@ -433,9 +439,12 @@ A host driving the interpreter directly must count suspensions and call `abort` 
 
 ### Serialization
 
-The free function `monty::dump` serializes a session — idle between feeds ([`SessionRef::Idle`](../api/rust/monty.md#sessionref)) or suspended mid-run
-([`SessionRef::Suspended`](../api/rust/monty.md#sessionref)) — together with its script name and type-check state.
+The free function `monty::dump` serializes a session together with its script name and type-check state.
+Pass [`SessionRef::Idle`](../api/rust/monty.md#sessionref) between REPL feeds or `SessionRef::Suspended` during a paused feed.
+For a paused one-shot run, pass `SessionRef::Running(&progress)`.
 [`Dump::load`](../api/rust/monty.md#dump) restores it, in the same process or a different one.
+Resume a restored `Session::Running` through the in-process API.
+Worker pools accept only REPL dumps.
 Both this method and direct serde deserialization require unmodified bytes from a trusted, compatible Monty producer.
 The caller must establish provenance and integrity; invalid snapshots have no correctness or availability guarantees.
 See [snapshot security](../security/architecture.md#deserializing-snapshots).

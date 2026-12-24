@@ -13,6 +13,7 @@ use ruff_python_ast::{
     visitor::{Visitor, walk_expr},
 };
 use ruff_python_parser::{Mode, parse_expression_range};
+use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::{
@@ -242,6 +243,35 @@ pub(crate) fn parse_module_with_filename_id(
     source_scan_threshold: usize,
     future_annotations: bool,
 ) -> Result<ParsedModule, ParseError> {
+    parse_module(
+        code,
+        filename_id,
+        interner,
+        source_scan_threshold,
+        future_annotations,
+        None,
+    )
+}
+
+/// Frozen functions have no module globals. Their nested classes get their
+/// defining module directly, without reading a slot in the guest's namespace.
+pub(crate) fn parse_frozen_module(
+    code: &str,
+    module: &'static str,
+    interner: &mut CompileInterns<'_>,
+) -> Result<ParsedModule, ParseError> {
+    let filename_id = interner.intern("<monty-frozen>");
+    parse_module(code, filename_id, interner, usize::MAX, false, Some(module))
+}
+
+fn parse_module(
+    code: &str,
+    filename_id: StringId,
+    interner: &mut CompileInterns<'_>,
+    source_scan_threshold: usize,
+    future_annotations: bool,
+    frozen_module: Option<&'static str>,
+) -> Result<ParsedModule, ParseError> {
     check_source_nesting(code, Mode::Module, filename_id, source_scan_threshold)?;
     // Not `parse_module`, which drops the AST itself on a syntax error, however deep.
     let parsed = parse_shallow(code, Mode::Module)
@@ -261,6 +291,7 @@ pub(crate) fn parse_module_with_filename_id(
         .map(Ranged::start)
         .collect();
     let mut parser = Parser::new(code, filename_id, interner, class_keyword_offsets, future_annotations);
+    parser.frozen_module = frozen_module;
     let body = parsed.into_syntax().body;
     let nodes = parser.parse_statements(body)?;
     Ok(ParsedModule {
@@ -443,6 +474,10 @@ pub struct Parser<'a, 'i> {
     /// class's traceback frame needs the concrete position. Read only by
     /// [`Parser::class_keyword_range`].
     class_keyword_offsets: Vec<TextSize>,
+    /// Shared by all classes to resolve their first source line.
+    line_index: Option<LineIndex>,
+    /// The defining module for classes in internal functions, which have no globals.
+    frozen_module: Option<&'static str>,
     future_imports: FutureImports,
     in_try: bool,
     /// The scopes enclosing the current position, outermost first, which qualify the `__qualname__`
@@ -511,6 +546,8 @@ impl<'a, 'i> Parser<'a, 'i> {
             in_generator_expression: false,
             async_body: false,
             class_keyword_offsets,
+            line_index: None,
+            frozen_module: None,
             future_imports: FutureImports {
                 annotations: future_annotations,
                 allowed: true,
@@ -1520,14 +1557,8 @@ impl<'a, 'i> Parser<'a, 'i> {
 
     /// Parses a `class Foo: ...` definition into a [`Node::ClassDef`].
     ///
-    /// The class body is modelled as a synthetic zero-argument function (like
-    /// CPython's class-body code object): the class statements are collected in
-    /// source order into a [`RawFunctionDef`] that, when prepared and compiled,
-    /// runs in its own scope and returns the namespace `Dict` that
-    /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested
-    /// `FunctionDef`s, nested classes become `ClassDef`s, and class variables become
-    /// `Assign`s with arbitrary expressions (`name = <expr>` / `name: T = <expr>`).
-    /// Every member name is collected during preparation for namespace assembly.
+    /// The class body runs in a separate scope with the mapping supplied by the
+    /// metaclass. Methods, nested classes and assignments write to it in source order.
     ///
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
     /// member, and annotated names the class's `__annotate__` function. Class
@@ -1535,6 +1566,11 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// unsupported class-body statements are rejected during parsing.
     fn parse_class_def(&mut self, class: ast::StmtClassDef) -> Result<ParseNode, ParseError> {
         let position = self.class_keyword_range(&class);
+        let first_line = self
+            .line_index
+            .get_or_insert_with(|| LineIndex::from_source_text(self.code))
+            .line_index(class.range.start())
+            .get();
         let decorators = self.parse_decorators(class.decorator_list)?;
         let mut bases = Vec::new();
         let mut keywords = Vec::new();
@@ -1560,27 +1596,36 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
 
         let name = self.identifier(&class.name.id, class.name.range);
-        let mut body = Vec::new();
+        let mut body = vec![if let Some(module) = self.frozen_module {
+            Node::Assign {
+                target: Identifier::new(self.interner.intern("__module__"), position),
+                object: ExprLoc::new(position, Expr::Literal(Literal::Str(self.interner.intern(module)))),
+            }
+        } else {
+            Node::SetupClassModule(Identifier::new(self.interner.intern("__name__"), position))
+        }];
+        for (attr, expr) in [
+            ("__qualname__", Expr::Literal(Literal::Str(name.name_id))),
+            (
+                "__firstlineno__",
+                Expr::Literal(Literal::Int(i64::try_from(first_line).expect("source offsets fit u32"))),
+            ),
+        ] {
+            body.push(Node::Assign {
+                target: Identifier::new(self.interner.intern(attr), position),
+                object: ExprLoc::new(position, expr),
+            });
+        }
         // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
         let future_annotations_target = (self.future_imports.annotations
             && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_))))
         .then(|| {
             let target = Identifier::new(self.interner.intern("__annotations__"), position);
-            body.push(Node::Assign {
-                target,
-                object: ExprLoc::new(position, Expr::Dict(Vec::new())),
-            });
+            body.push(Node::SetupClassAnnotations(target.name_id));
             target
         });
         let mut annotations = Vec::new();
 
-        // CPython stores the class docstring as a real `__doc__` entry in the
-        // class dict (`None` when absent), so synthesize a `__doc__ = <docstring
-        // or None>` binding as the first class-body statement — `Foo.__doc__` and
-        // `obj.__doc__` then work through ordinary namespace lookup. An explicit
-        // `__doc__ = ...` later in the body overwrites it, as in CPython.
-        let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
-        let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
         // Prepare only borrows the interner. Intern `__class__` here because a
         // `super` reference can capture it even if no method names it explicitly.
         self.interner.intern("__class__");
@@ -1709,7 +1754,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                         && let AstExpr::StringLiteral(literal) = *value
                     {
                         let doc = self.interner.intern(&clean_doc(literal.value.to_str()));
-                        doc_value = ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc)));
+                        body.push(Node::Assign {
+                            target: Identifier::new(self.interner.intern("__doc__"), position),
+                            object: ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc))),
+                        });
                     }
                 }
                 Stmt::Import(ast::StmtImport { is_lazy: true, .. })
@@ -1743,14 +1791,6 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.async_body = outer_async_body;
         self.exit_qualname_scope(outer_qualname_scope);
 
-        body.insert(
-            usize::from(future_annotations_target.is_some()),
-            Node::Assign {
-                target: doc_target,
-                object: doc_value,
-            },
-        );
-
         if !annotations.is_empty() {
             let annotate_id = self.interner.intern("__annotate_func__");
             let def = self.synthesize_annotate(annotations, annotate_id, name.name_id, position)?;
@@ -1760,10 +1800,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             });
         }
 
-        // Wrap the body statements in a synthetic zero-arg function. The class
-        // name's `name_id` is reused for nicer tracebacks; this function is never
-        // registered in any scope (`prepare_class_def` prepares it directly,
-        // without binding a function name).
+        // Reuse the class name for the body's traceback frame.
         let body = RawFunctionDef {
             name,
             signature: ParsedSignature::default(),
@@ -1781,7 +1818,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             bases,
             keywords,
             body,
-            members: Vec::new(),
             decorators,
             position,
         })
@@ -1837,10 +1873,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     ///
     /// A walrus target in such an expression binds in the class body, so in
     /// CPython it becomes a class member (`class C: x = (y := 5)` gives `C.y`).
-    /// Monty's namespace assembly only records directly-assigned names, so the
-    /// binding would be silently dropped — reject the syntax until class-scope
-    /// walrus is implemented. A walrus inside a lambda *body* binds in the
-    /// lambda's own scope and is allowed (see [`contains_class_scope_walrus`]).
+    /// A walrus inside a lambda body binds in the lambda's own scope and is allowed.
     /// The depth check comes first: the search recurses over the raw ruff AST,
     /// which `parse_expression` has not yet bounded.
     fn reject_class_body_walrus(&self, expr: &AstExpr) -> Result<(), ParseError> {
@@ -3572,6 +3605,7 @@ impl ParseError {
         let (exc_type, msg, frame) = self.into_parts(path, source);
         RunError::Exc(ExceptionRaise {
             exc: SimpleException::new_msg(exc_type, msg),
+            from_sync_boundary: false,
             object: None,
             frame: None,
             snippet_frame: Some(Box::new(frame)),

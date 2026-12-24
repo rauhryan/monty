@@ -126,10 +126,10 @@ impl VM<'_> {
         cancel.delivered = true;
         cancel.interrupted_error = diagnostic;
         let mut signal = ExcType::cancelled_error(&cancel.reason);
-        signal.materialize_object(self.heap);
+        signal.materialize_object(self);
         if let RunError::Exc(error) = &signal {
             let signal = error.object.as_ref().map(|value| value.clone_with_heap(self.heap));
-            mem::replace(&mut task.child_cancel_signal, signal).drop_with(self.heap);
+            mem::replace(&mut self.scheduler.get_task_mut(id).child_cancel_signal, signal).drop_with(self.heap);
         }
         signal
     }

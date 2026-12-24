@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import { t } from './assertions.js'
 
-import { MontyRuntimeError, NOT_HANDLED } from '@pydantic/monty'
+import { FunctionSnapshot, MontyComplete, MontyRuntimeError, MontyTypingError, NOT_HANDLED } from '@pydantic/monty'
 import { setupPool } from './helpers.js'
 
 const { run, pool } = setupPool()
@@ -606,3 +606,56 @@ test('get_type_hints of a host function is empty and never reaches os', async ()
   t.deepEqual(hints, new Map())
   t.deepEqual(osCalls, [])
 })
+
+// =============================================================================
+// Import prelude
+// =============================================================================
+
+test('the import prelude binds common modules lazily', async () => {
+  t.is(await run("math.sqrt(json.loads('81'))", { typeCheck: true }), 9)
+  t.deepEqual(await run("import sys\n['json' in sys.modules, 'json' in sys.lazy_modules]"), [false, true])
+  const error = await t.throwsAsync(() => run('math.sqrt(9)', { importPrelude: false }), {
+    instanceOf: MontyRuntimeError,
+  })
+  t.is(error.message, "NameError: name 'math' is not defined")
+  const typingError = await t.throwsAsync(() => run('math.sqrt(9)', { importPrelude: false, typeCheck: true }), {
+    instanceOf: MontyTypingError,
+  })
+  t.true(typingError.message.includes('Name `math` used when not defined'), typingError.message)
+})
+
+test('inputs rebind an import prelude name and externalLookup is not asked for one', async () => {
+  t.is(await run('time', { inputs: { time: 7 } }), 7)
+  t.is(await run('type(time).__name__', { externalLookup: { time: 7 } }), 'module')
+  t.is(await run('time', { externalLookup: { time: 7 }, importPrelude: false }), 7)
+})
+
+for (const importPrelude of [true, false]) {
+  test(`a suspended session retains its host stubs and importPrelude=${importPrelude}`, async () => {
+    let state: Uint8Array
+    {
+      await using source = await pool().checkout({
+        typeCheck: true,
+        typeCheckStubs: 'def time() -> int: ...',
+        importPrelude,
+      })
+      const call = await source.feedStart('answer = time()\nanswer')
+      if (!(call instanceof FunctionSnapshot)) return t.fail('expected the host time function')
+      t.is(call.functionName, 'time')
+      state = await call.dump()
+    }
+    await using restored = await pool().checkout({ importPrelude: !importPrelude })
+    const pending = await restored.loadSnapshot(state)
+    if (!(pending instanceof FunctionSnapshot)) return t.fail('expected the restored host call')
+    const result = await pending.resume(41)
+    if (!(result instanceof MontyComplete)) return t.fail('expected a complete feed')
+    t.is(result.output, 41)
+    t.is(await restored.feedRun('answer + time()', { externalLookup: { time: () => 1 } }), 42)
+    if (importPrelude) {
+      t.is(await restored.feedRun('math.sqrt(81)'), 9)
+    } else {
+      await t.throwsAsync(restored.feedRun('math.sqrt(81)'), { instanceOf: MontyTypingError })
+      t.is(await restored.feedRun('math', { skipTypeCheck: true, externalLookup: { math: 7 } }), 7)
+    }
+  })
+}

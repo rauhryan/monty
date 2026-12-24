@@ -7,6 +7,7 @@ use crate::{
     asyncio::{CallId, ExternalFuture, ExternalFutureState, GatherFuture, GatherState, TaskId},
     bytecode::{ExecutionState, vm::scheduler::Scheduler},
     defer_drop_mut,
+    exception_private::exc_new,
     heap::{HeapData, TrackedHeap},
     intern::Interns,
     name_map::NameMap,
@@ -52,7 +53,7 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
         let token_id = vm.heap.allocate(HeapData::List(List::new(vec![])));
         let token = Value::Ref(token_id);
         let argument = token.clone_with_heap(vm.heap);
-        let object = ExcType::ValueError.call(&mut vm, ArgValues::One(argument)).unwrap();
+        let object = exc_new(Type::ValueError, &mut vm, ArgValues::One(argument)).unwrap();
         let Value::Ref(object_id) = &object else { unreachable!() };
         let error = vm.make_exception(&object, false);
         assert_eq!(vm.heap.get_refcount(token_id), 2);
@@ -284,7 +285,7 @@ fn ownership_terminal_export_metadata_releases_identity() {
         let token_id = vm.heap.allocate(HeapData::List(List::new(vec![])));
         let token = Value::Ref(token_id);
         let argument = token.clone_with_heap(vm.heap);
-        let object = ExcType::ValueError.call(&mut vm, ArgValues::One(argument)).unwrap();
+        let object = exc_new(Type::ValueError, &mut vm, ArgValues::One(argument)).unwrap();
         let Value::Ref(object_id) = &object else { unreachable!() };
         let RunError::Exc(error) = vm.make_exception(&object, false) else {
             unreachable!()

@@ -1222,7 +1222,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
             hour.map_or_else(|| i32::from(naive.hour()), |CInt(new)| new),
             minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
             second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
-            microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
+            microsecond.map_or(naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
             fold.map_or(0, |CInt(new)| new),
         )?;
         let (new_tz, new_tz_ref) = match &*tzinfo {
@@ -1542,7 +1542,13 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         value.drop_with(heap);
         let s = s?;
 
-        let dt = parse_iso_datetime(&s, heap)
+        // An ISO week date part (`YYYY-Www[-D]`) is rewritten as `YYYY-MM-DD` before parsing the rest.
+        let date_len = if s.as_bytes().get(8) == Some(&b'-') { 10 } else { 8 };
+        let rewritten = match s.get(..date_len).and_then(date::parse_iso_week_date) {
+            Some(date) => Some(format!("{}{}", date?, &s[date_len..])),
+            None => None,
+        };
+        let dt = parse_iso_datetime(rewritten.as_deref().unwrap_or(&s), heap)
             .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
 
         Ok(CallResult::Value(Value::allocate(dt, heap)))

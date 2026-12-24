@@ -25,9 +25,9 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - Generator functions and expressions, `yield`, `yield from`, `send()`, `throw()` and `close()`
     (see [generators.md](generators.md))
 - `object()` and `object.__new__(object)` for creating sentinels
-- Python-defined metaclasses with default construction.
-    Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
-    `NotImplementedError`. See [class limitations](classes.md#inheritance).
+- Python-defined metaclasses with default class creation and custom `__prepare__`, `__new__` and `__call__`.
+    Monty does not support custom metaclass `__init__` or `mro` hooks or callable factory metaclasses.
+    See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
 - Native descriptors on [`complex`](complex.md#members) and [`decimal.Context`](decimal.md#contexts)
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders, `__hash__`,
@@ -74,74 +74,78 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 **Missing in other ways:**
 
-- User-defined exception classes, and subclasses of other native types.
-    Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
+- User-defined exception classes.
+    The only [native base classes](classes.md#inheritance) Monty accepts are `object` and `type`.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
 - The Python 3.15 builtins `frozendict` and `sentinel` are not defined.
-- Third-party packages.
+- Importing third-party packages from a Python installation.
     There is no `sys.path` and no site-packages.
 
 ## Standard library
 
+By default, pool sessions start with a lazy import of some of these modules; see the
+[import prelude](modules.md#import-prelude).
 The following modules are present.
 Monty also supplies subsets of [AnyIO](anyio.md), including [`anyio.lowlevel`](anyio.md#checkpoints), and [Pydantic](pydantic.md).
 
-| Module          | Divergences                                       |
-| --------------- | ------------------------------------------------- |
-| `_io`           | [io.md](io.md)                                    |
-| `annotationlib` | [annotationlib.md](annotationlib.md)              |
-| `anyio`         | [anyio.md](anyio.md)                              |
-| `ast`           | [ast.md](ast.md)                                  |
-| `asyncio`       | [asyncio.md](asyncio.md)                          |
-| `base64`        | [base64.md](base64.md)                            |
-| `binascii`      | [base64.md](base64.md)                            |
-| `bisect`        | [bisect.md](bisect.md)                            |
-| `builtins`      | [builtins.md](builtins.md)                        |
-| `collections`   | [collections.md](collections.md)                  |
-| `colorsys`      | [modules.md](modules.md#vendored-cpython-modules) |
-| `contextlib`    | [contextlib.md](contextlib.md)                    |
-| `copy`          | [copy.md](copy.md)                                |
-| `csv`           | [csv.md](csv.md)                                  |
-| `dataclasses`   | [dataclasses.md](dataclasses.md)                  |
-| `datetime`      | [datetime.md](datetime.md)                        |
-| `decimal`       | [decimal.md](decimal.md)                          |
-| `difflib`       | [modules.md](modules.md#vendored-cpython-modules) |
-| `errno`         | [errno.md](errno.md)                              |
-| `fnmatch`       | [fnmatch.md](fnmatch.md)                          |
-| `functools`     | [functools.md](functools.md)                      |
-| `hashlib`       | [hashlib.md](hashlib.md)                          |
-| `heapq`         | [modules.md](modules.md#vendored-cpython-modules) |
-| `html`          | [modules.md](modules.md#vendored-cpython-modules) |
-| `html.entities` | [modules.md](modules.md#vendored-cpython-modules) |
-| `html.parser`   | [modules.md](modules.md#vendored-cpython-modules) |
-| `io`            | [io.md](io.md)                                    |
-| `itertools`     | [itertools.md](itertools.md)                      |
-| `json`          | [json.md](json.md)                                |
-| `keyword`       | [modules.md](modules.md#vendored-cpython-modules) |
-| `math`          | [math.md](math.md)                                |
-| `operator`      | [modules.md](modules.md#vendored-cpython-modules) |
-| `os`            | [os.md](os.md)                                    |
-| `os.path`       | [os.md](os.md)                                    |
-| `pathlib`       | [pathlib.md](pathlib.md)                          |
-| `posixpath`     | [os.md](os.md)                                    |
-| `pydantic`      | [pydantic.md](pydantic.md)                        |
-| `quopri`        | [modules.md](modules.md#vendored-cpython-modules) |
-| `random`        | [random.md](random.md)                            |
-| `re`            | [re.md](re.md)                                    |
-| `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
-| `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
-| `statistics`    | [statistics.md](statistics.md)                    |
-| `string`        | [string.md](string.md)                            |
-| `sys`           | [sys.md](sys.md)                                  |
-| `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
-| `this`          | [modules.md](modules.md#vendored-cpython-modules) |
-| `time`          | [time.md](time.md)                                |
-| `token`         | [modules.md](modules.md#vendored-cpython-modules) |
-| `tomllib`       | [tomllib.md](tomllib.md)                          |
-| `types`         | [types.md](types.md)                              |
-| `typing`        | [typing.md](typing.md)                            |
-| `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
+| Module           | Divergences                                       |
+| ---------------- | ------------------------------------------------- |
+| `_io`            | [io.md](io.md)                                    |
+| `_markupbase`    | [modules.md](modules.md#vendored-cpython-modules) |
+| `annotationlib`  | [annotationlib.md](annotationlib.md)              |
+| `anyio`          | [anyio.md](anyio.md)                              |
+| `anyio.lowlevel` | [anyio.md](anyio.md#checkpoints)                  |
+| `ast`            | [ast.md](ast.md)                                  |
+| `asyncio`        | [asyncio.md](asyncio.md)                          |
+| `base64`         | [base64.md](base64.md)                            |
+| `binascii`       | [base64.md](base64.md)                            |
+| `bisect`         | [bisect.md](bisect.md)                            |
+| `builtins`       | [builtins.md](builtins.md)                        |
+| `collections`    | [collections.md](collections.md)                  |
+| `colorsys`       | [modules.md](modules.md#vendored-cpython-modules) |
+| `contextlib`     | [contextlib.md](contextlib.md)                    |
+| `copy`           | [copy.md](copy.md)                                |
+| `csv`            | [csv.md](csv.md)                                  |
+| `dataclasses`    | [dataclasses.md](dataclasses.md)                  |
+| `datetime`       | [datetime.md](datetime.md)                        |
+| `decimal`        | [decimal.md](decimal.md)                          |
+| `difflib`        | [modules.md](modules.md#vendored-cpython-modules) |
+| `errno`          | [errno.md](errno.md)                              |
+| `fnmatch`        | [fnmatch.md](fnmatch.md)                          |
+| `functools`      | [functools.md](functools.md)                      |
+| `hashlib`        | [hashlib.md](hashlib.md)                          |
+| `heapq`          | [modules.md](modules.md#vendored-cpython-modules) |
+| `html`           | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.entities`  | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.parser`    | [modules.md](modules.md#vendored-cpython-modules) |
+| `io`             | [io.md](io.md)                                    |
+| `itertools`      | [itertools.md](itertools.md)                      |
+| `json`           | [json.md](json.md)                                |
+| `keyword`        | [modules.md](modules.md#vendored-cpython-modules) |
+| `math`           | [math.md](math.md)                                |
+| `operator`       | [modules.md](modules.md#vendored-cpython-modules) |
+| `os`             | [os.md](os.md)                                    |
+| `os.path`        | [os.md](os.md)                                    |
+| `pathlib`        | [pathlib.md](pathlib.md)                          |
+| `posixpath`      | [os.md](os.md)                                    |
+| `pydantic`       | [pydantic.md](pydantic.md)                        |
+| `quopri`         | [modules.md](modules.md#vendored-cpython-modules) |
+| `random`         | [random.md](random.md)                            |
+| `re`             | [re.md](re.md)                                    |
+| `shlex`          | [modules.md](modules.md#vendored-cpython-modules) |
+| `stat`           | [modules.md](modules.md#vendored-cpython-modules) |
+| `statistics`     | [statistics.md](statistics.md)                    |
+| `string`         | [string.md](string.md)                            |
+| `sys`            | [sys.md](sys.md)                                  |
+| `textwrap`       | [modules.md](modules.md#vendored-cpython-modules) |
+| `this`           | [modules.md](modules.md#vendored-cpython-modules) |
+| `time`           | [time.md](time.md)                                |
+| `token`          | [modules.md](modules.md#vendored-cpython-modules) |
+| `tomllib`        | [tomllib.md](tomllib.md)                          |
+| `types`          | [types.md](types.md)                              |
+| `typing`         | [typing.md](typing.md)                            |
+| `unicodedata`    | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
 `colorsys`, `difflib`, `fnmatch`, `heapq`, `html`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.

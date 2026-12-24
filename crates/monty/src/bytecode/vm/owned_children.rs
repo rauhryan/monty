@@ -201,7 +201,7 @@ impl VM<'_> {
         // Older direct-owned snapshots predate the general lifetime backlink.
         self.scheduler.get_task_mut(task).lifetime_parent = Some(owner);
         if let Err(error) = &mut result {
-            error.materialize_object(self.heap);
+            error.materialize_object(self);
         }
         drop(future);
         let awaiter = self.settle_task_future(id, &result);

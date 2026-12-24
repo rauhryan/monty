@@ -29,11 +29,13 @@
 Inherits from `ValueError` (catchable as `except ValueError:`). The qualified name is
 `tomllib.TOMLDecodeError`; `type(exc).__name__` matches CPython.
 
-Inside the sandbox the exception is message-only: the `msg`, `doc`, `pos`, `lineno` and `colno`
-attributes are not available, and the class cannot be instantiated with those arguments.
-When a sandbox `TOMLDecodeError` surfaces to the host (e.g. via `pydantic_monty`), it is rebuilt as
-a real `tomllib.TOMLDecodeError` with all five attributes, except that `doc` is `''` for documents over 64 KiB.
-A `TOMLDecodeError` raised manually inside the sandbox surfaces as a plain `ValueError` carrying the message.
+Inside the sandbox, parser errors store a single message in `exc.args`.
+Calling `TOMLDecodeError` yourself stores all positional arguments in `exc.args`.
+Neither case provides CPython's `msg`, `doc`, `pos`, `lineno` or `colno` attributes.
+A Python host reconstructs an uncaught parser error as a `tomllib.TOMLDecodeError` with all five attributes.
+For documents larger than 64 KiB, `doc` is `''`.
+An uncaught `TOMLDecodeError` raised manually in the sandbox gives the host a plain `ValueError` with any
+[stored message](host-values.md#exception-values-and-uncaught-errors).
 In the other direction, a `TOMLDecodeError` a host callback raises into the sandbox carries the five
 attributes only on Python 3.14 or later; on 3.11 to 3.13 it enters without them, so if the sandbox
 re-raises it the host receives a `ValueError`.

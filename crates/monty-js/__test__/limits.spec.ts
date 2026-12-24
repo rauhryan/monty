@@ -23,8 +23,8 @@ test('resource limits custom', async () => {
     maxRecursionDepth: 500,
     maxSuspensions: 20,
   }
-  // Just verify the object is valid and can be passed
-  t.is(await run('1 + 1', { limits }), 2)
+  // The default import bindings can use more than this small budget on native workers.
+  t.is(await run('1 + 1', { limits, importPrelude: false }), 2)
 })
 
 test('run with limits', async () => {
@@ -76,16 +76,25 @@ for i in range(1000):
 len(result)
 `
   const maxMemory = 64 * 1024
-  const error = await t.throwsAsync(() => run(code, { limits: { maxMemory } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 84_327 : 66_752, maxMemory)
+  const error = await t.throwsAsync(() => run(code, { limits: { maxMemory }, importPrelude: false }), isRuntimeError)
+  assertMemoryError(error, isWasm ? 84_283 : 67_220, maxMemory)
 })
 
 test('an allocation refused at an interpreter checkpoint leaves the session usable', async () => {
   const maxMemory = 1024 * 1024
+  await using session = await pool().checkout({ limits: { maxMemory }, importPrelude: false })
+  const error = await t.throwsAsync(() => session.feedRun('[str(i) for i in range(131_072)]'), isRuntimeError)
+  assertMemoryError(error, isWasm ? 1_083_224 : 1_095_557, maxMemory)
+  t.is(await session.feedRun('1 + 1'), 2)
+})
+
+test('a memory limit is enforced and survived with the import prelude', async () => {
+  const maxMemory = 1024 * 1024
   await using session = await pool().checkout({ limits: { maxMemory } })
   const error = await t.throwsAsync(() => session.feedRun('[str(i) for i in range(131_072)]'), isRuntimeError)
-  assertMemoryError(error, isWasm ? 1_084_156 : 1_096_469, maxMemory)
-  t.is(await session.feedRun('1 + 1'), 2)
+  // no pinned figure: the prelude's bindings are part of what is counted
+  t.is(error.exception.typeName, 'MemoryError')
+  t.is(await session.feedRun("json.loads('1') + 1"), 2)
 })
 
 test('memory limit accepts values above u32 max', async () => {
@@ -105,13 +114,19 @@ test('limits with inputs', async () => {
 // =============================================================================
 
 test('pow memory limit', async () => {
-  const error = await t.throwsAsync(() => run('2 ** 10000000', { limits: { maxMemory: 1_000_000 } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 10_035_233 : 10_047_658, 1_000_000)
+  const error = await t.throwsAsync(
+    () => run('2 ** 10000000', { limits: { maxMemory: 1_000_000 }, importPrelude: false }),
+    isRuntimeError,
+  )
+  assertMemoryError(error, isWasm ? 10_034_417 : 10_046_714, 1_000_000)
 })
 
 test('lshift memory limit', async () => {
-  const error = await t.throwsAsync(() => run('1 << 10000000', { limits: { maxMemory: 1_000_000 } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 1_285_234 : 1_297_659, 1_000_000)
+  const error = await t.throwsAsync(
+    () => run('1 << 10000000', { limits: { maxMemory: 1_000_000 }, importPrelude: false }),
+    isRuntimeError,
+  )
+  assertMemoryError(error, isWasm ? 1_284_418 : 1_296_715, 1_000_000)
 })
 
 test('mult memory limit', async () => {
@@ -119,8 +134,11 @@ test('mult memory limit', async () => {
 big = 2 ** 4000000
 result = big * big
 `
-  const error = await t.throwsAsync(() => run(code, { limits: { maxMemory: 1_000_000 } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 4_035_677 : 4_047_982, 1_000_000)
+  const error = await t.throwsAsync(
+    () => run(code, { limits: { maxMemory: 1_000_000 }, importPrelude: false }),
+    isRuntimeError,
+  )
+  assertMemoryError(error, isWasm ? 4_034_739 : 4_047_056, 1_000_000)
 })
 
 test('small operations within limit', async () => {

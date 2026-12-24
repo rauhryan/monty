@@ -13,7 +13,9 @@ use crate::cancellation_test_hooks;
 use crate::{
     builtins::Builtins,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RawStackFrame, RunError, RunResult, SimpleException},
+    exception_private::{
+        ExcType, ExcTypeExt, ExceptionRaise, PyException, RawStackFrame, RunError, RunResult, SimpleException,
+    },
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
@@ -150,6 +152,15 @@ impl VM<'_> {
         }
     }
 
+    /// Converts an exception instance on the heap to a `SimpleException`.
+    pub(crate) fn exception_to_simple_exception(&mut self, id: HeapId) -> RunResult<Option<SimpleException>> {
+        let (exc_type, args, data) = match self.heap.get(id) {
+            HeapData::Exception(e) => (e.exc_type, e.args.clone_with_heap(self.heap), e.data.clone()),
+            _ => return Ok(None),
+        };
+        PyException::to_simple_exception_from_parts(exc_type, args, data, self).map(Some)
+    }
+
     /// Creates a RunError from a Value that should be an exception.
     ///
     /// Borrows the value so callers that already own one can keep it — the
@@ -160,7 +171,7 @@ impl VM<'_> {
             // Exception instance on heap
             Value::Ref(heap_id) => {
                 if let HeapData::Exception(exc) = self.heap.get(*heap_id) {
-                    exc.simple.clone()
+                    exc.diagnostic(self)
                 } else {
                     // Not an exception type
                     SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException")
@@ -185,6 +196,7 @@ impl VM<'_> {
 
         RunError::Exc(ExceptionRaise {
             exc: simple_exc,
+            from_sync_boundary: false,
             object: match exc_value {
                 Value::Ref(id) if matches!(self.heap.get(*id), HeapData::Exception(_)) => {
                     Some(exc_value.clone_with_heap(self.heap))
@@ -249,9 +261,7 @@ impl VM<'_> {
 
     /// Allocates `exc_type()` with no message, for `raise ExcType from ...` and its cause.
     fn allocate_exception(&mut self, exc_type: ExcType) -> Value {
-        Value::Ref(self.heap.allocate(HeapData::Exception(Box::new(
-            SimpleException::new_none(exc_type).into(),
-        ))))
+        Value::allocate(PyException::new(exc_type, None), self.heap)
     }
 
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
@@ -290,6 +300,10 @@ impl VM<'_> {
         }
         // Each re-raise inside a handler adds a link, so an unchecked scan of a
         // chain grown by a loop would be quadratic: poll the clock.
+        // Guest code can also assign a cycle directly to __context__. Check
+        // against a checkpoint at doubling intervals (Brent's algorithm) so
+        // the traversal terminates without allocating a visited set.
+        let mut checkpoint = handled_id;
         let mut cursor = handled_id;
         for step in 0usize.. {
             let Some(next) = self.exception_context(cursor) else {
@@ -298,6 +312,12 @@ impl VM<'_> {
             if next == *raised_id {
                 self.set_exception_context(cursor, None);
                 break;
+            }
+            if next == checkpoint {
+                break;
+            }
+            if (step + 1).is_power_of_two() {
+                checkpoint = next;
             }
             self.heap.tracker().check_time_every(step)?;
             cursor = next;
@@ -464,6 +484,7 @@ impl VM<'_> {
             .then(|| RawStackFrame::from_raise(self.current_position(), self.current_frame_name()));
         RunError::Exc(ExceptionRaise {
             exc: SimpleException::new(ExcType::AssertionError, msg),
+            from_sync_boundary: false,
             object: None,
             frame,
             snippet_frame: None,
@@ -534,7 +555,14 @@ impl VM<'_> {
             };
             self.create_exception_value(exc)
         };
-        if let Err(context_error) = self.attach_context(&exc_value) {
+        // A cached task error also owns an object. Its presence alone cannot
+        // tell us that a synchronous callback already attached this context.
+        let RunError::Exc(exc) = &mut error else {
+            unreachable!("terminal errors returned above")
+        };
+        if !mem::take(&mut exc.from_sync_boundary)
+            && let Err(context_error) = self.attach_context(&exc_value)
+        {
             exc_value.drop_with(self);
             error.drop_with(self);
             return ExceptionHandlingResult::Unhandled(self.unwind_for_traceback(context_error.into()));
@@ -542,9 +570,7 @@ impl VM<'_> {
 
         // Once materialized, the diagnostic and handler must share this exact
         // identity, including when a Frozen handler or task caches the error.
-        if let RunError::Exc(exc) = &mut error
-            && exc.object.is_none()
-        {
+        if exc.object.is_none() {
             exc.object = Some(exc_value.clone_with_heap(self.heap));
         }
 
@@ -585,7 +611,13 @@ impl VM<'_> {
                 let RunError::Exc(exc) = &error else {
                     unreachable!("catchable error");
                 };
-                let diagnostic = super::scheduler::InterruptedError::capture(&exc.exc, exc_value.ref_id(), this.heap);
+                let diagnostic = super::scheduler::InterruptedError::capture(
+                    exc.exc.exc_type(),
+                    exc.exc.arg.as_deref(),
+                    exc_value.ref_id(),
+                    this.heap,
+                    this.interns,
+                );
                 let signal = this.native_delivery(Some(diagnostic));
                 // Cancellation deferred by a public Task's authored cleanup
                 // cannot replace that cleanup's actual failure. Consume the
@@ -770,6 +802,9 @@ impl VM<'_> {
                 }
             }
             if should_return {
+                if let RunError::Exc(exc) = &mut error {
+                    exc.from_sync_boundary = true;
+                }
                 return ExceptionHandlingResult::Unhandled(error);
             }
             // Look up the caller's handler at the faulting call, not its return IP
@@ -779,6 +814,26 @@ impl VM<'_> {
             }
         }
         // drop-lint: ignore drop RunError -- TODO: triage
+    }
+
+    /// Materializes `SimpleException` from a carried exception instance if present,
+    /// releasing the carried heap reference.
+    ///
+    /// Used by Rust callers that inspect or format `exc.exc` directly instead of
+    /// returning the `RunError` to Python.
+    pub(crate) fn resolve_exception_instance(&mut self, exc: &mut ExceptionRaise) -> RunResult<()> {
+        let Some(exc_value) = exc.object.take() else {
+            return Ok(());
+        };
+        let this = self;
+        defer_drop!(exc_value, this);
+        if let Value::Ref(id) = exc_value {
+            let id = *id;
+            if let Some(simple) = this.exception_to_simple_exception(id)? {
+                exc.exc = simple;
+            }
+        }
+        Ok(())
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -821,9 +876,7 @@ impl VM<'_> {
         if let Some(object) = &exc.object {
             return object.clone_with_heap(self.heap);
         }
-        let exception = exc.exc.clone();
-        let heap_id = self.heap.allocate(HeapData::Exception(Box::new(exception.into())));
-        Value::Ref(heap_id)
+        Value::allocate(PyException::from_simple_exception(&exc.exc, self), self.heap)
     }
 
     /// Checks if an exception matches an `except` clause's exception type.

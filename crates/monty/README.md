@@ -99,10 +99,8 @@ assert_eq!(result, MontyObject::int(42));
 
 Serialize a REPL session with `dump()` and restore it with `Dump::load()` to continue in another process or machine.
 The dump includes the interpreter state and the supplied script name, type-check state and module stubs.
-Published releases with the same dump version can read and resume each other's dumps.
-This guarantee does not extend to unreleased Git revisions.
-A release that breaks compatibility in either direction uses a new dump version, even if it is a patch release.
-Current builds write dump format 19 and load formats 13–19, upgrading older state as needed:
+This pre-release fork writes and reads only dump format 68.
+Finish earlier sessions on the worker build that created them.
 
 ```rust
 use monty::{Dump, MontyRepl, Session, SessionRef, dump};
@@ -120,7 +118,10 @@ let result = restored.feed_run("x + 1", vec![], PrintWriter::Stdout).unwrap();
 assert_eq!(result, MontyObject::int(42));
 ```
 
-`MontyRun` and `RunProgress` have no dump format of their own, but both implement `serde::Serialize`/`Deserialize`, so a host that wants to cache compiled code or a paused run can serialize them with whatever format it already uses.
+For a paused one-shot run, pass `SessionRef::Running(&progress)` to `dump`.
+`Dump::load` returns `Session::Running` so an in-process host can resume the run to completion.
+Worker pools accept only REPL dumps.
+Hosts can also serialize `MontyRun` and `RunProgress` directly with serde.
 
 For both `Dump::load` and direct serde deserialization, the caller must establish that the bytes are unmodified output from a trusted, compatible Monty producer.
 Monty does not authenticate snapshots or fully validate their contents.
@@ -174,6 +175,8 @@ Monty copies this metadata at delivery without calling guest code or keeping the
 ## Other pieces
 
 - `MontyRepl` — a REPL-style interface: feed code snippet by snippet with state persisting between snippets.
+  The in-process REPL starts without an import prelude.
+  To run setup code before `<python-input-0>`, call `MontyRepl::feed_run_unnumbered` with a unique script name.
 - `monty-fs` crate — mount real host directories into the sandbox at virtual paths (read-write, read-only, or copy-on-write in-memory overlay), with path resolution hardened against escapes.
 - `RunProgress::OsCall` — filesystem and other `os`-level operations the host can intercept or delegate.
 - `FunctionCall::object_id` and `NameLookup::object_id` identify the host receiver for routed calls and lookups,

@@ -696,6 +696,36 @@
     ],
     "result": "ok"
   },
+  "upstream_merge/task_exception": {
+    "source": "upstream_merge/task_exception.py",
+    "steps": [
+      [
+        [
+          "caught"
+        ],
+        [
+          "caught"
+        ]
+      ],
+      [
+        [
+          "cached"
+        ],
+        [
+          "cached"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "caught": "ok"
+      },
+      {
+        "cached": "ok"
+      }
+    ],
+    "result": "ok"
+  },
   "contextmanager_cause/suspension": {
     "source": "contextmanager_cause/suspension.py",
     "steps": [

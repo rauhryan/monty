@@ -249,11 +249,10 @@ fn native_async_anyio_group_scope_snapshot_ownership() {
         )
         .unwrap();
         let retained_roots = source == include_str!("../fixtures/concurrency/cancel_scopes/cleanup-error.py");
-        // This fixture deliberately roots an exception/args/list cycle globally.
-        // Upstream chaining adds a reachable cancellation context to that object.
-        // Release the three original objects as well before checking abandonment;
-        // every chained exception must then be collected, not excused by a count.
-        let baseline = repl.heap_entry_count() - if retained_roots { 3 } else { 0 };
+        // The list and exception form a cycle. The single argument stays inline
+        // until .args is read. Any tuple or cancellation context created during
+        // the run must also disappear when these two roots are released.
+        let baseline = repl.heap_entry_count() - if retained_roots { 2 } else { 0 };
         let collect = if retained_roots {
             "assert error.args[0] is cycle\nassert error.__context__ is None or isinstance(error.__context__, asyncio.CancelledError)\nerror = cycle = None\npulse = []\npulse = None"
         } else {

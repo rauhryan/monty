@@ -16,6 +16,70 @@ fn checkpoint_branches(progress: RunProgress) -> (usize, [RunProgress; 2]) {
     (bytes.len(), [progress, *restored])
 }
 
+/// A group owns the original exceptions. Its diagnostic must survive materializing
+/// .args and re-raising through a second group, without making the tuple exportable.
+#[test]
+fn task_group_diagnostic_survives_restore_and_reraise() {
+    let progress = start_external(
+        r"
+import asyncio
+leaf = ValueError('original leaf')
+async def fail():
+    raise leaf
+async def nested():
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(fail())
+    except RuntimeError as error:
+        failures = error.args[0]
+        action = exchange()
+        assert error.args[0] is failures and failures[0] is leaf
+        if action == 'return':
+            return error
+        if action == 'replace':
+            error.args = ('new message',)
+        raise
+async def outer():
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(nested())
+    return task.result()
+asyncio.run(outer())
+",
+    );
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let live_error = progress
+        .into_function_call()
+        .unwrap()
+        .resume(MontyObject::string("reraise"), PrintWriter::Disabled)
+        .unwrap_err();
+    for (action, expected_type, expected_message) in [
+        ("reraise", ExcType::RuntimeError, "original leaf"),
+        ("replace", ExcType::RuntimeError, "new message"),
+        (
+            "return",
+            ExcType::TypeError,
+            "cannot export exception with owned args to the host",
+        ),
+    ] {
+        let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a running session");
+        };
+        let error = restored
+            .into_function_call()
+            .unwrap()
+            .resume(MontyObject::string(action), PrintWriter::Disabled)
+            .unwrap_err();
+        assert_eq!(error.exc_type(), expected_type);
+        assert!(error.message().unwrap().contains(expected_message), "{error}");
+        if action == "reraise" {
+            assert_eq!(error.message(), live_error.message());
+            assert_eq!(error.traceback(), live_error.traceback());
+        } else if action == "replace" {
+            assert!(!error.message().unwrap().contains("original leaf"));
+        }
+    }
+}
+
 /// Resolve the method before entering the argument, even when the argument
 /// replaces the target and suspends until the host supplies its result.
 #[test]

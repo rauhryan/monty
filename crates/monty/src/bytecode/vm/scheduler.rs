@@ -14,9 +14,9 @@ use smallvec::{SmallVec, smallvec};
 use super::{FrameNamespace, FrameResult, exceptions::CaughtException};
 use crate::{
     asyncio::{Awaiter, CallId, TaskId},
-    exception_private::{RunError, RunResult, SimpleException},
+    exception_private::{RunError, RunResult},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
-    intern::{FunctionId, StringId},
+    intern::{FunctionId, Interns, StringId},
     value::Value,
 };
 
@@ -236,20 +236,27 @@ pub(crate) struct InterruptedError {
 impl InterruptedError {
     /// Read the chain while the propagating exception is still alive. The root message
     /// comes from the original error even when no heap object is available.
-    pub(crate) fn capture(root: &SimpleException, object_id: Option<HeapId>, heap: &Heap) -> Self {
-        let (message, message_truncated) = bounded_message(root, INTERRUPTED_MESSAGE_BYTES);
+    pub(crate) fn capture(
+        exc_type: ExcType,
+        message: Option<&str>,
+        object_id: Option<HeapId>,
+        heap: &Heap,
+        interns: &Interns,
+    ) -> Self {
+        let root = object_id.and_then(|id| match heap.get(id) {
+            HeapData::Exception(object) => Some((id, object)),
+            _ => None,
+        });
+        let current_message = root.map_or(message, |(_, object)| object.message(heap, interns));
+        let (message, message_truncated) = bounded_message(current_message, INTERRUPTED_MESSAGE_BYTES);
         let mut summary = Self {
-            exc_type: root.exc_type(),
+            exc_type,
             message,
             message_truncated,
             chain: Vec::new(),
             chain_truncated: false,
         };
-        let Some(id) = object_id else { return summary };
-        let HeapData::Exception(root_object) = heap.get(id) else {
-            return summary;
-        };
-        let mut current = root_object;
+        let Some((id, mut current)) = root else { return summary };
         let mut seen: SmallVec<[HeapId; MAX_INTERRUPTED_LINKS + 1]> = smallvec![id];
         let mut remaining = INTERRUPTED_MESSAGE_BYTES;
         loop {
@@ -269,11 +276,11 @@ impl InterruptedError {
             let HeapData::Exception(next) = heap.get(next_id) else {
                 break;
             };
-            let (message, message_truncated) = bounded_message(&next.simple, remaining);
+            let (message, message_truncated) = bounded_message(next.message(heap, interns), remaining);
             remaining -= message.as_ref().map_or(0, String::len);
             summary.chain.push(InterruptedErrorLink {
                 relation,
-                exc_type: next.simple.exc_type(),
+                exc_type: next.exc_type(),
                 message,
                 message_truncated,
             });
@@ -285,8 +292,8 @@ impl InterruptedError {
 }
 
 /// Copy only the stored string, without formatting guest arguments.
-fn bounded_message(exc: &SimpleException, budget: usize) -> (Option<String>, bool) {
-    let Some(message) = exc.arg() else { return (None, false) };
+fn bounded_message(message: Option<&str>, budget: usize) -> (Option<String>, bool) {
+    let Some(message) = message else { return (None, false) };
     let end = message.floor_char_boundary(budget);
     (Some(message[..end].to_owned()), end < message.len())
 }
@@ -765,10 +772,11 @@ impl Scheduler {
             return;
         }
         let drained = self.task(owner).is_some_and(|task| {
-            task.group_body_waits.as_ref().map_or_else(
-                || task.gather_children.is_empty(),
-                |waits| waits.iter().all(|id| !self.tasks.contains_key(id)),
-            )
+            task.group_body_waits
+                .as_ref()
+                .map_or(task.gather_children.is_empty(), |waits| {
+                    waits.iter().all(|id| !self.tasks.contains_key(id))
+                })
         });
         let task = self.get_task_mut(owner);
         if task.pending_gather_error == GatherErrorDelivery::Draining && drained {

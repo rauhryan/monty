@@ -1,9 +1,10 @@
 use std::mem;
 
 use insta::assert_snapshot;
-use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
+use monty::{Dump, MontyRepl, MontyRun, RunProgress, Session, SessionRef, dump};
 use monty_types::{
-    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, PrintWriter, ResourceTracker,
+    CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, PrintWriter, ResourceLimits,
+    ResourceTracker,
     unstable::{self, ClassEq, ClassHash, MontyNode},
 };
 
@@ -1151,6 +1152,139 @@ fn native_consumer_acquisition_has_traceback() {
                ~~~~~~~~
     NotImplementedError: external function 'ext_fn' cannot suspend in this synchronous context
     "#);
+}
+
+/// `SystemExit.code` attribute resolution when uninitialized or constructed via `__new__`
+/// must preserve its value across reading `.args` (which mutates `ExceptionArgs` representation).
+#[test]
+fn system_exit_code_after_args_access() {
+    let code = "
+se_new_single = SystemExit.__new__(SystemExit, 5)
+assert se_new_single.code is None
+assert se_new_single.args == (5,)
+assert se_new_single.code is None
+
+se_new_empty = SystemExit.__new__(SystemExit)
+assert se_new_empty.code is None
+assert se_new_empty.args == ()
+assert se_new_empty.code is None
+
+se_new_multi = SystemExit.__new__(SystemExit, 1, 2)
+assert se_new_multi.code is None
+assert se_new_multi.args == (1, 2)
+assert se_new_multi.code is None
+
+se_init = SystemExit(5)
+assert se_init.code == 5
+assert se_init.args == (5,)
+assert se_init.code == 5
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    ex.run_no_limits(vec![]).unwrap();
+}
+
+#[test]
+fn export_preserves_terminal_error_from_carried_exception_repr() {
+    let code = "
+import functools
+
+class Arg:
+    def __str__(self):
+        return 'x' * 2_000_000
+
+class Obj:
+    def __repr__(self):
+        raise ValueError(Arg())
+
+functools.partial(len, Obj())
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(100_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn unhandled_exception_diagnostics_do_not_run_guest_formatters() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+events = []
+class Bad:
+    def __str__(self):
+        events.append('str')
+        raise RuntimeError('nope')
+    def __repr__(self):
+        events.append('repr')
+        raise RuntimeError('nope')
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    for (code, expected_type) in [
+        ("raise ValueError(Bad())", ExcType::ValueError),
+        ("e = ValueError(Bad()); _ = e.args; raise e", ExcType::ValueError),
+        ("raise ValueError(Bad(), 2)", ExcType::ValueError),
+        ("raise KeyError(Bad())", ExcType::KeyError),
+    ] {
+        let err = repl.feed_run(code, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(err.exc_type(), expected_type);
+        assert_eq!(err.message(), None);
+        repl.feed_run("assert events == []", vec![], PrintWriter::Disabled)
+            .unwrap();
+    }
+}
+
+#[test]
+fn self_referential_exception_repr_and_str_terminate() {
+    let cycle_list_code = "
+lst = []
+lst.append(lst)
+e = ValueError(lst)
+assert '...' in repr(e)
+assert '...' in str(e)
+";
+    let mut ex = MontyRun::new(cycle_list_code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    ex.run_no_limits(vec![]).unwrap();
+
+    let self_cycle_code = "
+e = ValueError()
+e.args = (e,)
+try:
+    repr(e)
+    assert False
+except RecursionError:
+    pass
+try:
+    str(e)
+    assert False
+except RecursionError:
+    pass
+";
+    let mut ex = MontyRun::new(self_cycle_code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(50));
+    ex.run(vec![], tracker, PrintWriter::Disabled).unwrap();
+}
+
+#[test]
+fn export_formats_carried_exception_with_failing_arg_str() {
+    let code = "
+import functools
+
+class Bad:
+    def __str__(self):
+        raise RuntimeError('str boom')
+
+class Obj:
+    def __repr__(self):
+        raise ValueError(Bad())
+
+functools.partial(len, Obj())
+";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let out = ex.run_no_limits(vec![]).unwrap();
+    assert!(format!("{out:?}").contains("<exception str() failed>"));
 }
 
 #[test]

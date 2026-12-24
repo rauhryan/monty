@@ -5,6 +5,8 @@ crates/monty/tests/fixtures/**/*.py text eol=lf
 # vendored CPython files and patches are checked byte-for-byte (`make check-stdlib`)
 crates/monty/stdlib/** -text
 crates/monty-datatest/vendor/cpython/** -text
+# Unified diff context lines include a space even for an empty source line.
+crates/monty-datatest/vendor/cpython/patches/*.patch whitespace=-blank-at-eol
 
 # Licence copies and the worker bundle are checked byte-for-byte.
 /LICENSE text eol=lf

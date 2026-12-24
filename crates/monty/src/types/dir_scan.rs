@@ -184,10 +184,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         self.get(vm.heap).py_type().into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))
     }
@@ -728,10 +724,15 @@ impl ScanEffect {
                     return Err(SimpleException::new_msg(ExcType::RuntimeError, message).into());
                 }
             },
-            Err(RunError::Exc(raise)) => {
-                let simple = raise.exc.clone();
+            Err(RunError::Exc(mut raise)) => {
+                if let Err(err) = vm.resolve_exception_instance(&mut raise) {
+                    raise.drop_with(vm);
+                    self.release(vm.heap);
+                    return Err(err);
+                }
+                let res = raise.exc.clone();
                 raise.drop_with(vm);
-                Err(simple)
+                Err(res)
             }
             Err(other) => {
                 self.release(vm.heap);

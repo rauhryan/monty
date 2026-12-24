@@ -784,6 +784,123 @@ del r.prop
     );
 }
 
+/// Frozen class bodies must never load a guest global through their private slot numbers.
+#[test]
+fn frozen_class_modules_survive_restore() {
+    let mut repl = repl();
+    repl.feed_run(
+        r"
+first = 'slot zero'
+second = 'slot one'
+from contextlib import closing
+class Guest:
+    pass
+
+iterator = enumerate([42])
+manager = closing(iterator)
+assert Guest.__module__ == __name__
+assert type(iterator).__module__ == 'builtins'
+assert type(manager).__module__ == 'contextlib'
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    restore_idle(repl)
+        .feed_run(
+            r"
+first = second = 'changed'
+assert Guest.__module__ == __name__
+assert type(iterator).__module__ == type(enumerate([])).__module__ == 'builtins'
+assert type(manager).__module__ == type(closing(None)).__module__ == 'contextlib'
+assert next(iterator) == (0, 42)
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+/// The class body and a direct descriptor setter can each suspend with guest state still live.
+#[test]
+fn prepared_annotations_and_setter_cleanup_survive_restore() {
+    let code = r"
+from __future__ import annotations
+
+events = []
+annotations = {'seed': 'int'}
+
+class Meta(type):
+    @classmethod
+    def __prepare__(mcls, name, bases):
+        events.append('prepare')
+        return {'seed': 40, '__annotations__': annotations}
+
+    def __new__(mcls, name, bases, ns):
+        assert ns['__annotations__'] is annotations
+        assert annotations == {'seed': 'int', 'amount': 'int'}
+        events.append('new')
+        return super().__new__(mcls, name, bases, ns)
+
+    def __call__(cls):
+        events.append('call')
+        return super().__call__()
+
+class Field:
+    def __set__(self, obj, value):
+        events.append('set')
+        try:
+            obj.saved = store(value)
+        finally:
+            assert self is field and obj is record and value == 41
+            events.append('finally')
+
+field = Field()
+class Record(metaclass=Meta):
+    amount: int = read(seed)
+    output = field
+
+record = Record()
+try:
+    record.output = Record.amount
+except ValueError as exc:
+    assert str(exc) == 'rejected'
+    assert not hasattr(record, 'saved')
+    result = -1
+else:
+    result = record.saved
+assert events == ['prepare', 'new', 'call', 'set', 'finally']
+result
+";
+    for reload in [false, true] {
+        let resume_from = |progress| if reload { restore(progress) } else { progress };
+        for rejected in [false, true] {
+            let functions = ["read", "store"]
+                .into_iter()
+                .map(|name| (name.to_owned(), MontyObject::function(name, None)))
+                .collect::<Vec<_>>();
+            let progress = repl().feed_start(code, functions, PrintWriter::Disabled).unwrap();
+            let read = resume_from(progress).into_function_call().unwrap();
+            assert_eq!(read.function_name, "read");
+            assert_eq!(read.args.arg(0).unwrap().as_int(), Some(40));
+
+            let progress = read.resume(MontyObject::int(41), PrintWriter::Disabled).unwrap();
+            let store = resume_from(progress).into_function_call().unwrap();
+            assert_eq!(store.function_name, "store");
+            assert_eq!(store.args.arg(0).unwrap().as_int(), Some(41));
+
+            let response = if rejected {
+                ExtFunctionResult::Error(MontyException::new(ExcType::ValueError, Some("rejected".to_owned())))
+            } else {
+                ExtFunctionResult::Return(MontyObject::int(42))
+            };
+            let complete = store.resume(response, PrintWriter::Disabled).unwrap();
+            let (_, result) = complete.into_complete().unwrap();
+            assert_eq!(result, MontyObject::int(if rejected { -1 } else { 42 }));
+        }
+    }
+}
+
 #[test]
 fn heap_attribute_names_survive_descriptor_suspension_and_restore() {
     let code = r"

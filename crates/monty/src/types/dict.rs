@@ -243,6 +243,20 @@ impl Dict {
         }
     }
 
+    #[inline]
+    pub(crate) fn from_table(table: PyHashTable<DictEntry>, contains_refs: bool) -> Self {
+        Self {
+            table,
+            contains_refs,
+            kind: DictKind::plain(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn table(&self) -> &PyHashTable<DictEntry> {
+        &self.table
+    }
+
     /// The live entries, in insertion order.
     #[inline]
     fn live(&self) -> Live<'_, DictEntry> {
@@ -2057,10 +2071,6 @@ macro_rules! impl_dict_iterator {
 
             fn py_type(&self, _: &VM<'h>) -> TypeRef {
                 $python_type.into()
-            }
-
-            fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-                Ok(None)
             }
 
             fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {

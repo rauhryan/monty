@@ -262,3 +262,30 @@ asyncio.run(main())
     assert!(message.contains("first-error"), "{message}");
     assert!(message.contains("second-error"), "{message}");
 }
+
+/// Replaying a cached failure reports the current args without changing its identity.
+#[test]
+fn cached_task_diagnostic_follows_guest_args() {
+    for (args, expected) in [("('new',)", Some("new")), ("(42,)", None), ("()", None)] {
+        let code = format!(
+            r"
+import asyncio
+async def fail():
+    raise ValueError('old')
+async def main():
+    task = asyncio.create_task(fail())
+    try:
+        await task
+    except ValueError as error:
+        assert task.exception() is error
+        error.args = {args}
+    await task
+asyncio.run(main())
+"
+        );
+        let mut run = MontyRun::new(code, "task.py", vec![], CompileOptions::default()).unwrap();
+        let error = run.run_no_limits(vec![]).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::ValueError);
+        assert_eq!(error.message(), expected, "{args}");
+    }
+}

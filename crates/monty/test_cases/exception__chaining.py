@@ -263,3 +263,18 @@ try:
     raise TypeError('later')
 except TypeError as e:
     assert e.__context__ is None
+
+# === A guest-assigned context cycle stays intact when a new error is raised ===
+first = ValueError('first')
+second = TypeError('second')
+first.__context__ = second
+second.__context__ = first
+try:
+    raise first
+except ValueError:
+    try:
+        raise RuntimeError('third')
+    except RuntimeError as caught:
+        assert caught.__context__ is first
+        assert first.__context__ is second
+        assert second.__context__ is first

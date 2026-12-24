@@ -210,6 +210,7 @@ impl<'h> HeapRead<'h, Super> {
             member,
             Value::Builtin(Builtins::Function(
                 BuiltinsFunctions::ObjectInit
+                    | BuiltinsFunctions::BaseExceptionInit
                     | BuiltinsFunctions::ObjectSetattr
                     | BuiltinsFunctions::ObjectInitSubclass
             ))
@@ -299,10 +300,6 @@ impl HeapItem for Super {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Super.into()
-    }
-
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

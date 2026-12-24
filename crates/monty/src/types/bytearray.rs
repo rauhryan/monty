@@ -18,6 +18,7 @@ use crate::{
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
     py_value::PyValue,
+    resource_checks::repeated_len,
     types::{
         BytesIterator, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
         bytes::{
@@ -146,6 +147,14 @@ impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
     fn drop_with(self, vm: &mut VM<'h>) {
         let Self(buffer) = self;
         buffer.get_mut(vm.heap).exports -= 1;
+    }
+}
+
+impl Value {
+    /// Validate the buffer before a callback and prevent mutable storage from resizing until the guard drops.
+    pub(crate) fn export_buffer<'h>(&self, vm: &mut VM<'h>) -> RunResult<Option<BufferExport<'h>>> {
+        self.try_as_buffer(vm)?;
+        Ok(self.ref_id().and_then(|id| export_buffer(id, vm)))
     }
 }
 
@@ -359,8 +368,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         let Some(count) = other.py_value(vm).repeat_count(vm)? else {
             return Ok(false);
         };
-        // `__index__` can resize the receiver; budget against its length after conversion.
-        let total = self.get(vm.heap).bytes.len().saturating_mul(count);
+        // `__index__` can resize the receiver; use its length after conversion.
+        let total = repeated_len(self.get(vm.heap).bytes.len(), count, 1)?;
         self.prepare_resize(total, vm)?;
         fill_repeated(&mut self.get_mut(vm.heap).bytes, total);
         Ok(true)
