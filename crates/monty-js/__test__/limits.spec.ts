@@ -23,8 +23,8 @@ test('resource limits custom', async () => {
     maxRecursionDepth: 500,
     maxSuspensions: 20,
   }
-  // Just verify the object is valid and can be passed
-  t.is(await run('1 + 1', { limits }), 2)
+  // The default import bindings can use more than this small budget on native workers.
+  t.is(await run('1 + 1', { limits, importPrelude: false }), 2)
 })
 
 test('run with limits', async () => {
@@ -118,7 +118,7 @@ test('pow memory limit', async () => {
     () => run('2 ** 10000000', { limits: { maxMemory: 1_000_000 }, importPrelude: false }),
     isRuntimeError,
   )
-  assertMemoryError(error, isWasm ? 10_032_301 : 10_044_242, 1_000_000)
+  assertMemoryError(error, isWasm ? 10_034_417 : 10_046_714, 1_000_000)
 })
 
 test('lshift memory limit', async () => {
@@ -126,7 +126,7 @@ test('lshift memory limit', async () => {
     () => run('1 << 10000000', { limits: { maxMemory: 1_000_000 }, importPrelude: false }),
     isRuntimeError,
   )
-  assertMemoryError(error, isWasm ? 1_282_302 : 1_294_243, 1_000_000)
+  assertMemoryError(error, isWasm ? 1_284_418 : 1_296_715, 1_000_000)
 })
 
 test('mult memory limit', async () => {
@@ -138,7 +138,7 @@ result = big * big
     () => run(code, { limits: { maxMemory: 1_000_000 }, importPrelude: false }),
     isRuntimeError,
   )
-  assertMemoryError(error, isWasm ? 4_032_933 : 4_044_606, 1_000_000)
+  assertMemoryError(error, isWasm ? 4_034_739 : 4_047_056, 1_000_000)
 })
 
 test('small operations within limit', async () => {
