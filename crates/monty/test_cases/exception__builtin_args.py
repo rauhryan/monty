@@ -21,6 +21,14 @@ assert e1.args is e1.args
 
 # .args reassignment
 e = ValueError('x')
+payload = []
+assigned = (payload,)
+e.args = assigned
+assert e.args is assigned
+e.args = e.args
+assert e.args is assigned
+e.args = [payload]
+assert type(e.args) is tuple and e.args[0] is payload
 e.args = ('single',)
 assert str(e) == 'single'
 assert repr(e) == "ValueError('single')"

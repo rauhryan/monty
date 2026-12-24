@@ -25,6 +25,8 @@ async def child(cause, failure):
         assert caught is failure
         assert await exchange('caught') == 'ok'
         assert caught.empty.args == () and cause.args[0] is caught.args[0]
+        caught.assigned = (caught.args[0], caught.extra)
+        caught.args = caught.assigned
         caught.extra.append('child')
         raise
 
@@ -52,6 +54,7 @@ async def main():
     assert error.__cause__ is cause and error.__context__ is cause
     assert error.__suppress_context__ is True
     assert error.empty is empty and empty.args == ()
+    assert error.args is error.assigned
     assert cause.args == (token,) and cause.args[0] is token
     assert error.args[0] is saved[Token] is token
     assert error.args[1] is error.extra is saved[token] is payload

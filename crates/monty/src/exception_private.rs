@@ -4189,8 +4189,13 @@ impl<'h> HeapObjectRead<'h, PyException> {
     fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let name_str = name.as_str(vm);
         if name_str == "args" {
-            let items: TupleVec = collect_owned_iterable(value, vm)?;
-            let tuple_val = Tuple::allocate(items, vm.heap);
+            // Like tuple(value), assignment preserves an exact tuple and copies other iterables.
+            let tuple_val = if value.get_as::<Tuple>(vm.heap).is_some() {
+                value
+            } else {
+                let items = collect_owned_iterable(value, vm)?;
+                Tuple::allocate(items, vm.heap)
+            };
             let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
             let old_args = {
                 let exc = self.get_mut(vm.heap);
