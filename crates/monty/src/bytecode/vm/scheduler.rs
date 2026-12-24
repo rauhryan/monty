@@ -772,10 +772,11 @@ impl Scheduler {
             return;
         }
         let drained = self.task(owner).is_some_and(|task| {
-            task.group_body_waits.as_ref().map_or_else(
-                || task.gather_children.is_empty(),
-                |waits| waits.iter().all(|id| !self.tasks.contains_key(id)),
-            )
+            task.group_body_waits
+                .as_ref()
+                .map_or(task.gather_children.is_empty(), |waits| {
+                    waits.iter().all(|id| !self.tasks.contains_key(id))
+                })
         });
         let task = self.get_task_mut(owner);
         if task.pending_gather_error == GatherErrorDelivery::Draining && drained {
