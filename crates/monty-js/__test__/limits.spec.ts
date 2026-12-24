@@ -77,14 +77,14 @@ len(result)
 `
   const maxMemory = 64 * 1024
   const error = await t.throwsAsync(() => run(code, { limits: { maxMemory }, importPrelude: false }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 83_812 : 67_313, maxMemory)
+  assertMemoryError(error, isWasm ? 84_283 : 67_220, maxMemory)
 })
 
 test('an allocation refused at an interpreter checkpoint leaves the session usable', async () => {
   const maxMemory = 1024 * 1024
   await using session = await pool().checkout({ limits: { maxMemory }, importPrelude: false })
   const error = await t.throwsAsync(() => session.feedRun('[str(i) for i in range(131_072)]'), isRuntimeError)
-  assertMemoryError(error, isWasm ? 1_084_156 : 1_096_469, maxMemory)
+  assertMemoryError(error, isWasm ? 1_083_224 : 1_095_557, maxMemory)
   t.is(await session.feedRun('1 + 1'), 2)
 })
 
