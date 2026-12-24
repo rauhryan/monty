@@ -22,7 +22,9 @@ use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExceptionRaise, RawStackFrame, RunError, SimpleException},
+    exception_private::{
+        ExcType, ExceptionArgs, ExceptionRaise, PyException, RawStackFrame, RunError, SimpleException,
+    },
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
@@ -164,6 +166,7 @@ impl ExportError {
             Self::Terminal(error) => {
                 return RunError::UncatchableExc(ExceptionRaise {
                     exc: error.exc,
+                    from_sync_boundary: false,
                     object: None,
                     frame: error.frame,
                     snippet_frame: error.snippet_frame,
@@ -195,7 +198,7 @@ pub(crate) struct GraphExporter {
     /// [`MontyNode::Cycle`] leaf rather than infinite recursion.
     in_progress: AHashSet<HeapId>,
     /// A reference to every memoized object, released by [`finish`](Self::finish):
-    /// a user `__repr__` run by [`repr_node`](Self::repr_node) can free an exported object
+    /// a user `__repr__` run by [`repr_node`] can free an exported object
     /// mid-message, and a new object in the reused slot would inherit its node.
     pinned: Vec<Value>,
     error: Option<ExportError>,
@@ -354,7 +357,7 @@ impl GraphExporter {
     }
 
     /// Converts one heap object into its node, pushing container children first.
-    /// Recursing can run a user `__repr__` ([`repr_node`](Self::repr_node) on e.g. a
+    /// Recursing can run a user `__repr__` ([`repr_node`] on e.g. a
     /// `functools.partial` bound to an instance), so mutable containers clone
     /// every child before recursing: the clones keep the children alive and the
     /// iteration valid if that `__repr__` mutates the container. Immutable
@@ -476,13 +479,24 @@ impl GraphExporter {
                 })
             }
             HeapReadOutput::Exception(exc) => {
-                let exc_ref = exc.get(vm.heap);
-                if exc_ref.args.is_some() {
+                let exc = exc.get(vm.heap);
+                let exc_type = exc.exc_type();
+                // Reading .args materializes a tuple even for a plain message.
+                // The host can represent only zero arguments or one string.
+                let empty = match &exc.args {
+                    ExceptionArgs::Empty => true,
+                    ExceptionArgs::Tuple(id) => {
+                        matches!(vm.heap.get(*id), HeapData::Tuple(t) if t.as_slice().is_empty())
+                    }
+                    _ => false,
+                };
+                let arg = exc.string_arg(vm.heap, vm.interns);
+                if exc_type == ExcType::StopIteration || (arg.is_none() && !empty) {
                     return Err(ExportError::UnsupportedExceptionArgs);
                 }
                 MontyNode::Exception {
-                    exc_type: exc_ref.exc_type(),
-                    arg: exc_ref.arg().map(ToString::to_string),
+                    exc_type,
+                    arg: arg.map(str::to_owned),
                 }
             }
             HeapReadOutput::HostClass(hc) => {
@@ -1173,8 +1187,8 @@ fn import_node(
             }
         }
         MontyNode::Exception { exc_type, arg } => {
-            let exc = SimpleException::new(exc_type, arg);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc.into())))))
+            let exc = PyException::from_simple_exception(&SimpleException::new(exc_type, arg), vm);
+            Ok(Value::allocate(exc, vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object
         // itself; a host class resolves to its single `HostClassType` entry,
@@ -1358,14 +1372,25 @@ fn repr_node(value: &Value, vm: &mut VM<'_>) -> Result<MontyNode, ExportError> {
             defer_drop!(s, vm);
             MontyNode::Repr(s.as_str(vm).map_or_default(str::to_owned))
         }
-        Err(RunError::UncatchableExc(error)) => return Err(ExportError::terminal(error, vm)),
         Err(e) => {
-            let ty = value.py_type_name(vm);
-            let msg = match &e {
-                RunError::Internal(s) => s.to_string(),
-                RunError::Exc(exc) | RunError::UncatchableExc(exc) => exc.exc.to_string(),
+            let msg = match e {
+                RunError::UncatchableExc(error) => return Err(ExportError::terminal(error, vm)),
+                RunError::Internal(s) => s.into_owned(),
+                RunError::Exc(exc) => {
+                    defer_drop_mut!(exc, vm);
+                    if let Err(error) = vm.resolve_exception_instance(exc) {
+                        let terminal = match error {
+                            RunError::Exc(raise) | RunError::UncatchableExc(raise) => raise,
+                            RunError::Internal(message) => {
+                                SimpleException::new_msg(ExcType::RuntimeError, message).into()
+                            }
+                        };
+                        return Err(ExportError::terminal(terminal, vm));
+                    }
+                    exc.exc.to_string()
+                }
             };
-            e.drop_with(vm);
+            let ty = value.py_type_name(vm);
             MontyNode::Repr(format!("<{ty} object, error on repr(): {msg}>"))
         }
     })

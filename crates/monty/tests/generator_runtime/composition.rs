@@ -96,6 +96,12 @@ fn upstream_exception_chain_snapshot_ownership() {
     check_public_fixture_snapshots(include_str!("../fixtures/concurrency/upstream_merge/suspension.py"));
 }
 
+/// A caught exception and the cached task failure keep the same aliases across every restore.
+#[test]
+fn task_exception_snapshot_ownership() {
+    check_public_fixture_snapshots(include_str!("../fixtures/concurrency/upstream_merge/task_exception.py"));
+}
+
 /// Cause cycles and rejected raise causes release every owned exception reference.
 #[test]
 fn upstream_exception_chain_cycles() {

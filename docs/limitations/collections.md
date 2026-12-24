@@ -30,8 +30,7 @@ too, rather than something that type-checks and then fails at runtime.
     deque-ness are lost; sending it back yields a `list`. (Same as
     defaultdict/Counter, which arrive as plain dicts.)
 
-Subclassing (`class Q(deque)`) raises `TypeError`: Monty only supports inheriting from Python-defined classes
-and `object` (see [classes.md](classes.md#inheritance)).
+Subclassing `deque` raises `TypeError` (see [inheritance](classes.md#inheritance)).
 
 ## `namedtuple`
 

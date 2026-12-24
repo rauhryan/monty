@@ -52,6 +52,17 @@ test('a checked first feed imports a module through the os handler', async () =>
   t.is(await run('import served\nserved.answer', { typeCheck: true, os }), 42)
 })
 
+test('file modules do not inherit the session import prelude', async () => {
+  const os = (_name: string, args: unknown[]) =>
+    args[0] === '/served.py' ? 'def root(x): return math.sqrt(x)\n' : NOT_HANDLED
+  await using session = await pool().checkout()
+  t.is(await session.feedRun('import served\nmath.sqrt(81)', { os }), 9)
+  await t.throwsAsync(session.feedRun('served.root(81)'), {
+    instanceOf: MontyRuntimeError,
+    message: "NameError: name 'math' is not defined",
+  })
+})
+
 test('a rejected call reads the stub without loading the executable module', async () => {
   const reads: unknown[] = []
   const os = (_name: string, args: unknown[]) => {

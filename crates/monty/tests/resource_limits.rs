@@ -2152,6 +2152,24 @@ fn refused_dict_copy_releases_default_factory() {
     );
 }
 
+/// Shallow-copying an exception with attributes preflights allocation for the attribute table.
+#[test]
+fn memory_preflight_in_exception_shallow_copy() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "import copy\nexc = ValueError('msg')\nexc.foo = 1\nexc.bar = 2",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    repl.tracker_mut()
+        .tighten_limits(&ResourceLimits::default().max_memory(0));
+    let error = repl
+        .feed_run("copy.copy(exc)", vec![], PrintWriter::Disabled)
+        .expect_err("the table-copy preflight must reject the copy");
+    assert_eq!(error.exc_type(), ExcType::MemoryError);
+}
+
 /// Full set copies must stop mid-fill and release every retained member on failure.
 #[test]
 #[cfg(feature = "ref-count-return")]
@@ -2254,6 +2272,25 @@ fn short_repl_feeds_still_collect_cycles() {
         "boundary GC probe should collect orphaned cycles: {} live heap entries",
         repl.heap_entry_count()
     );
+}
+
+/// An initially empty exception can acquire a cycle without allocating another container.
+#[test]
+#[cfg(feature = "ref-count-return")]
+fn automatic_gc_collects_self_chained_exceptions() {
+    let limits = ResourceLimits::default().gc_interval(1);
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::new(limits), CompileOptions::default());
+    let baseline = repl.heap_entry_count();
+    for _ in 0..8 {
+        repl.feed_run(
+            "e = ValueError()\ne.__cause__ = e\ndel e",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    }
+    // Inspect the live REPL before any explicit collection can hide a missed automatic pass.
+    assert_eq!(repl.heap_entry_count(), baseline);
 }
 
 /// `call_function` applies the same host-boundary epilogue as `feed_run`: a

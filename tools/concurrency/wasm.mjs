@@ -110,7 +110,7 @@ function boundary(event) {
   const node = event.val.values.nodes[event.val.value]
   return [event, {complete:node.tag === 'text' ? JSON.parse(node.val) : decodeRecord(event.val.values,event.val.value,'outcome')}]
 }
-assert.equal(dispatch({tag:'configure',val:{scriptName:'concurrent_io.py',typeCheck:false,typeCheckFormat:'full',typeCheckColor:false}}).tag,'ok')
+assert.equal(dispatch({tag:'configure',val:{scriptName:'concurrent_io.py',typeCheck:false,importPrelude:false,typeCheckFormat:'full',typeCheckColor:false}}).tag,'ok')
 let event
 if (mode === 'start' || mode === 'run') {
   event = feed(await readFile(source,'utf8'), [{name:'exchange',value:0}], [{tag:'function',val:{name:'exchange'}}])

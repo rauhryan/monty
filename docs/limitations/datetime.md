@@ -25,6 +25,8 @@ so `timezone.utc is timezone.utc` holds.
 
 ## `fromisoformat`
 
+`date.fromisoformat` and `datetime.fromisoformat` accept extended ISO week
+dates (`'2024-W01-1'`, `'2024-W01'`) as CPython does. Apart from those,
 `date.fromisoformat`, `datetime.fromisoformat` and `time.fromisoformat`
 all parse with [speedate](https://docs.rs/speedate), which accepts a
 narrower grammar than CPython 3.11+:
@@ -126,8 +128,7 @@ Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz
     discards the `fold` of the `time` it is given, where CPython carries it
     over.
 
-Subclassing `datetime` is not possible, since classes inherit only from
-classes defined in Python and `object` (see [classes.md](classes.md#inheritance)).
+Subclassing `datetime` raises `TypeError` (see [inheritance](classes.md#inheritance)).
 
 ## Reading the clock
 

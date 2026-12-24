@@ -144,7 +144,7 @@ impl VM<'_> {
         let HeapData::Exception(object) = self.heap.get(signal) else {
             unreachable!()
         };
-        let mut error: ExceptionRaise = object.simple.clone().into();
+        let mut error: ExceptionRaise = object.diagnostic(self).into();
         self.heap.inc_ref(signal);
         // drop-lint: ignore drop std::option::Option<value::Value> --
         // Converting SimpleException creates metadata without an object.
@@ -185,7 +185,7 @@ impl VM<'_> {
             return Ok(());
         }
         let mut signal = ExcType::cancelled_error("cancelled by AnyIO CancelScope");
-        signal.materialize_object(self.heap);
+        signal.materialize_object(self);
         let RunError::Exc(mut signal) = signal else {
             unreachable!()
         };

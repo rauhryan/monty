@@ -10,13 +10,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     annotations,
     args::ArgValues,
-    builtins::{all, any, enumerate, filter, map, min_max, next, reversed, sum, zip},
+    builtins::{all, any, enumerate, filter, map, min_max, next, reversed, sum, type_, zip},
     bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
     modules::{anyio, collections, contextlib, functools, re, typing},
     name_map::NameMap,
-    parse::parse_with_interner,
+    parse::parse_frozen_module,
     prepare::prepare_with_existing_names,
     truthiness,
     types::{
@@ -44,6 +44,12 @@ pub(crate) enum FrozenFunction {
     /// Ordinary lazy coroutine over a Rust queue reservation.
     #[serde(rename = "asyncio.Queue.operation")]
     QueueOperation,
+    /// Prepare a class namespace and call the metaclass after the body returns.
+    #[serde(rename = "builtins.__build_class__")]
+    BuildClass,
+    /// Call a custom metaclass allocator and finish initialization after it returns.
+    #[serde(rename = "type.__call_new__")]
+    MetaclassNew,
     /// Suspendable fold loop behind `functools.reduce`.
     #[serde(rename = "functools.reduce")]
     FunctoolsReduce,
@@ -233,8 +239,11 @@ impl FrozenFunction {
         let start = overlay.functions_len();
 
         let mut globals = NameMap::new();
-        let parsed =
-            parse_with_interner(source, "<monty-frozen>", &mut overlay, false).map_err(|e| e.into_run_error(source))?;
+        let module = match self {
+            Self::Contextmanager | Self::Asynccontextmanager | Self::Closing => "contextlib",
+            _ => "builtins",
+        };
+        let parsed = parse_frozen_module(source, module, &mut overlay).map_err(|e| e.into_run_error(source))?;
         let nodes =
             prepare_with_existing_names(parsed.nodes, &overlay, &mut globals).map_err(|e| e.into_run_error(source))?;
         Compiler::compile_module(&nodes, &mut overlay, &globals, CompileOptions::default(), false)
@@ -261,6 +270,8 @@ impl FrozenFunction {
     /// Selects one self-contained function; dependencies arrive as arguments, not globals.
     fn source(self) -> &'static str {
         match self {
+            Self::MetaclassNew => type_::METACLASS_NEW_SOURCE,
+            Self::BuildClass => type_::BUILD_CLASS_SOURCE,
             Self::List => list::LIST_SOURCE,
             Self::Tuple => tuple::TUPLE_SOURCE,
             Self::Set => set::SET_SOURCE,
@@ -328,7 +339,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x5e2c_1f96_99e4_9195)]
+#[monty_macros::explicit_discriminants(checksum = 0x8ea5_f5c6_641f_2fbc)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 #[repr(u8)]
@@ -386,6 +397,14 @@ pub(crate) enum FrozenFunctions {
     BindTruthHook = 26,
     /// Invoke a bound truth hook, treating `None` as an opt-out.
     InvokeBoolHook = 27,
+    /// Select the metaclass and start the class statement.
+    BuildClass = 28,
+    /// Validate the mapping returned by a metaclass before executing the body.
+    ClassNamespace = 29,
+    /// Check the cell returned by the class body against the metaclass result.
+    CheckClassCell = 30,
+    /// Validate inherited type initialization after a custom allocator returns.
+    FinishMetaclassNew = 31,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -396,6 +415,10 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::EndForIter => vm.end_for_iter(args),
         FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
         FrozenFunctions::AppendByte => bytes_io::append_byte(args, vm).map(CallResult::Value),
+        FrozenFunctions::FinishMetaclassNew => type_::finish_metaclass_new(args, vm).map(CallResult::Value),
+        FrozenFunctions::CheckClassCell => type_::check_class_cell(args, vm).map(CallResult::Value),
+        FrozenFunctions::BuildClass => type_::build_class(args, vm),
+        FrozenFunctions::ClassNamespace => type_::class_namespace(args, vm).map(CallResult::Value),
         FrozenFunctions::AliasWith => generic_alias::call_alias_with(args, vm).map(CallResult::Value),
         FrozenFunctions::CacheClassAnnotations => {
             annotations::cache_class_annotations_helper(args, vm).map(CallResult::Value)

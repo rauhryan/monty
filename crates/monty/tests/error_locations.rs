@@ -77,3 +77,77 @@ recurse(50)
         );
     }
 }
+
+#[test]
+fn unhandled_exception_reports_only_stored_message_metadata() {
+    let cases = [
+        ("raise ValueError()", ExcType::ValueError, None),
+        ("raise ValueError('a', 'b')", ExcType::ValueError, None),
+        ("raise ValueError(42)", ExcType::ValueError, None),
+        ("raise KeyError(42)", ExcType::KeyError, None),
+        ("raise KeyError('a', 'b')", ExcType::KeyError, None),
+        (
+            "e = ValueError('a'); _ = e.args; raise e",
+            ExcType::ValueError,
+            Some("a"),
+        ),
+        (
+            "e = ValueError('a'); e.args = (42,); raise e",
+            ExcType::ValueError,
+            None,
+        ),
+        (
+            "e = ValueError(42); e.args = ('b',); raise e",
+            ExcType::ValueError,
+            Some("b"),
+        ),
+    ];
+
+    for (code, expected_type, expected_msg) in cases {
+        let mut run =
+            MontyRun::new(code.to_string(), "test.py", vec![], CompileOptions::default()).expect("should parse");
+        let err = run.run_no_limits(vec![]).expect_err("should raise exception");
+        assert_eq!(err.exc_type(), expected_type);
+        assert_eq!(err.message(), expected_msg, "{code}");
+    }
+}
+
+#[test]
+fn exported_exception_values() {
+    let cases = [
+        ("ValueError()", "ValueError()"),
+        ("ValueError('a')", "ValueError('a')"),
+        ("e = ValueError(); _ = e.args; e", "ValueError()"),
+        ("e = ValueError('a'); _ = e.args; e", "ValueError('a')"),
+        ("e = ValueError(42); e.args = ('a',); e", "ValueError('a')"),
+    ];
+
+    for (code, expected_repr) in cases {
+        let mut run =
+            MontyRun::new(code.to_string(), "test.py", vec![], CompileOptions::default()).expect("should parse");
+        let obj = run.run_no_limits(vec![]).expect("should evaluate without error");
+        assert_eq!(obj.as_ref().py_repr(), expected_repr);
+    }
+}
+
+/// A host exception value has room for one optional message. Formatting an
+/// arbitrary argument here would lose its identity and could run guest code.
+#[test]
+fn export_rejects_unrepresentable_exception_args() {
+    for code in [
+        "ValueError(42)",
+        "ValueError('a', 'b')",
+        "e = ValueError(42); _ = e.args; e",
+        "e = ValueError('a'); e.args = ([],); [e]",
+        "e = StopIteration('a'); _ = e.args; e",
+    ] {
+        let mut run =
+            MontyRun::new(code.to_string(), "test.py", vec![], CompileOptions::default()).expect("should parse");
+        let err = run.run_no_limits(vec![]).expect_err("export should fail");
+        assert_eq!(err.exc_type(), ExcType::TypeError);
+        assert_eq!(
+            err.message(),
+            Some("cannot export exception with owned args to the host")
+        );
+    }
+}

@@ -2,33 +2,40 @@ use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
     mem,
-    ops::Deref,
     sync::Arc,
 };
 
 use monty_types::{
     ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData,
 };
-use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
+    builtins::{Builtins, BuiltinsFunctions, base_exception::init_exception_instance},
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapRead},
-    intern::{Interns, StringId},
-    modules::pydantic,
+    heap::{
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadOutput,
+    },
+    intern::{Interns, StaticStrings, StringId},
+    modules::{
+        copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
+        pydantic,
+    },
     parse::CodeRange,
-    py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     string_builder::StringBuilder,
     types::{
-        LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        dict::DictEntry,
+        hash_table::{PyHashTable, TableCursor, TableSource},
+        instance::{call_class_member, class_lookup, implicit_receiver, is_method_value},
+        iter::collect_owned_iterable,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr, string_repr_fmt},
     },
-    value::Value,
+    value::{VALUE_SIZE, Value},
 };
 
 /// Result type alias for operations that can produce a runtime error.
@@ -64,11 +71,6 @@ pub(crate) trait ExcTypeExt: Sized {
         )
         .into()
     }
-
-    /// Creates an exception instance from an exception type and arguments,
-    /// handling constructor calls like `ValueError('message')`.
-    fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>;
-
     /// Creates an AttributeError for when an attribute is not found (GET operation).
     ///
     /// Sets `hide_caret: true` because CPython doesn't show carets for attribute GET errors.
@@ -82,6 +84,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
@@ -120,6 +123,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
@@ -159,6 +163,7 @@ pub(crate) trait ExcTypeExt: Sized {
             exc,
             frame: None,
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: true, // CPython doesn't show carets for attribute GET errors
         })
@@ -1699,6 +1704,52 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("{name}() takes no keyword arguments")).into()
     }
 
+    /// `TypeError: BaseException.__new__(): not enough arguments`
+    #[must_use]
+    fn type_error_base_exception_new_not_enough_args() -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, "BaseException.__new__(): not enough arguments").into()
+    }
+
+    /// `TypeError: BaseException.__new__(X): X is not a type object ({actual})`
+    #[must_use]
+    fn type_error_base_exception_new_not_type(actual: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("BaseException.__new__(X): X is not a type object ({actual})"),
+        )
+        .into()
+    }
+
+    /// `TypeError: BaseException.__new__({name}): {name} is not a subtype of BaseException`
+    #[must_use]
+    fn type_error_base_exception_new_not_subtype(name: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("BaseException.__new__({name}): {name} is not a subtype of BaseException"),
+        )
+        .into()
+    }
+
+    /// `TypeError: descriptor '{descriptor}' of '{target}' object needs an argument`
+    #[must_use]
+    fn type_error_descriptor_needs_arg(descriptor: &str, target: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("descriptor '{descriptor}' of '{target}' object needs an argument"),
+        )
+        .into()
+    }
+
+    /// `TypeError: descriptor '{descriptor}' requires a '{target}' object but received a '{actual}'`
+    #[must_use]
+    fn type_error_descriptor_requires(descriptor: &str, target: &str, actual: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("descriptor '{descriptor}' requires a '{target}' object but received a '{actual}'"),
+        )
+        .into()
+    }
+
     /// Creates a NotImplementedError for functions that don't accept keyword arguments.
     #[must_use]
     fn kwargs_not_implemented(name: &str) -> RunError {
@@ -1861,6 +1912,7 @@ pub(crate) trait ExcTypeExt: Sized {
             ExcType::NameError,
             format!("cannot access free variable '{name}' where it is not associated with a value in enclosing scope"),
         )
+        .with_name(name)
     }
 
     /// Creates a NameError for accessing an undefined variable.
@@ -1873,7 +1925,7 @@ pub(crate) trait ExcTypeExt: Sized {
         if matches!(name, "asyncio" | "sys" | "typing" | "types" | "re" | "json") {
             write!(&mut msg, ". Did you forget to import '{name}'?").unwrap();
         }
-        SimpleException::new_msg(ExcType::NameError, msg)
+        SimpleException::new_msg(ExcType::NameError, msg).with_name(name)
     }
 
     /// Creates an UnboundLocalError for accessing a local variable before assignment.
@@ -1897,11 +1949,12 @@ pub(crate) trait ExcTypeExt: Sized {
             Some(parent) => format!("{}; '{parent}' is not a package", no_module_named(module_name)),
             None => no_module_named(module_name),
         };
-        let exc = SimpleException::new_msg(ExcType::ModuleNotFoundError, msg);
+        let exc = SimpleException::new_msg(ExcType::ModuleNotFoundError, msg).with_name(module_name);
         RunError::Exc(ExceptionRaise {
             exc,
             frame: None,
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: true, // CPython doesn't show carets for module not found errors
         })
@@ -1983,7 +2036,13 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn cannot_import_name(name: &str, module_name: &str, origin: Option<&str>) -> RunError {
         let origin = origin.unwrap_or("unknown location");
-        import_error_without_caret(format!("cannot import name '{name}' from '{module_name}' ({origin})"))
+        without_caret(
+            SimpleException::new_msg(
+                ExcType::ImportError,
+                format!("cannot import name '{name}' from '{module_name}' ({origin})"),
+            )
+            .with_name(module_name),
+        )
     }
 
     /// The `RuntimeError` for a host answering anything but an `import` call
@@ -2001,10 +2060,16 @@ pub(crate) trait ExcTypeExt: Sized {
     /// still running, CPython's hint at a circular import.
     #[must_use]
     fn cannot_import_name_partial(name: &str, module_name: &str, origin: &str) -> RunError {
-        import_error_without_caret(format!(
-            "cannot import name '{name}' from partially initialized module '{module_name}' \
-             (most likely due to a circular import) ({origin})"
-        ))
+        without_caret(
+            SimpleException::new_msg(
+                ExcType::ImportError,
+                format!(
+                    "cannot import name '{name}' from partially initialized module '{module_name}' \
+                     (most likely due to a circular import) ({origin})"
+                ),
+            )
+            .with_name(module_name),
+        )
     }
 
     /// The `ImportError` for a relative import in a module with no `__package__`,
@@ -3059,16 +3124,6 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::TypeError, format!("integer argument expected, got '{type_}'")).into()
     }
 
-    /// `TypeError: a bytes-like object is required, not 'X'`.
-    #[must_use]
-    fn type_error_bytes_like_required(type_: &str) -> RunError {
-        SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("a bytes-like object is required, not '{type_}'"),
-        )
-        .into()
-    }
-
     /// `TypeError: string argument expected, got 'X'` — `StringIO.write()`.
     #[must_use]
     fn type_error_string_argument_expected(type_: &str) -> RunError {
@@ -3156,96 +3211,71 @@ fn not_instance_msg(type_: &str, expected: &str) -> String {
     }
 }
 
+impl ExcTypeExt for ExcType {}
+
 /// The constructor of every native exception class, for the native type table.
 pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    ty.exc_type()
-        .expect("exception types carry their ExcType")
-        .call(vm, args)
-}
-
-impl ExcTypeExt for ExcType {
-    /// Allocates an exception for constructors like `ValueError('message')`.
-    /// Supports zero or one argument, retaining non-string guest identity.
-    fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        if matches!(self, Self::PydanticUserError | Self::PydanticSchemaGenerationError) {
-            let exc = pydantic::errors::new_user_error(self, args, vm)?;
-            return Ok(Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc.into())))));
-        }
-        if self == Self::StopIteration
-            || matches!(&args, ArgValues::One(value) if !matches!(value.py_value(vm), PyValue::Str(_)))
-        {
-            let simple = match &args {
-                ArgValues::Empty => SimpleException::new_none(self),
-                ArgValues::One(value) => match value.py_value(vm) {
-                    PyValue::Str(string) => SimpleException::new_msg(self, string.as_str(vm)),
-                    _ => SimpleException::new_none(self),
-                },
-                _ => {
-                    args.drop_with(vm);
-                    return Err(Self::type_error(
-                        "exception currently accepts zero or one positional argument",
-                    ));
-                }
-            };
-            let values = match args {
-                ArgValues::Empty => smallvec![],
-                ArgValues::One(value) => smallvec![value],
-                _ => unreachable!(),
-            };
-            let args = Tuple::allocate(values, vm.heap);
-            return Ok(Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(
-                ExceptionObject {
-                    simple,
-                    args: Some(args),
-                    chain: None,
-                },
-            )))));
-        }
-        defer_drop!(args, vm);
-        let exc = match args {
-            ArgValues::Empty => Ok(SimpleException::new_none(self)),
-            ArgValues::One(value) => match value.py_value(vm) {
-                PyValue::Str(string) => Ok(SimpleException::new_msg(self, string.as_str(vm))),
-                _ => Err(RunError::internal(
-                    "exceptions can only be called with zero or one string argument",
-                )),
-            },
-            _ => Err(RunError::internal(
-                "exceptions can only be called with zero or one string argument",
-            )),
-        }?;
-        let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc.into())));
-        Ok(Value::Ref(heap_id))
+    let exc_type = ty.exc_type().expect("exception types carry their ExcType");
+    if matches!(
+        exc_type,
+        ExcType::PydanticUserError | ExcType::PydanticSchemaGenerationError
+    ) {
+        let exc = pydantic::errors::new_user_error(exc_type, args, vm)?;
+        return Ok(Value::allocate(PyException::from_simple_exception(&exc, vm), vm.heap));
     }
+    let (pos_vec, kwargs) = args.into_vec_parts();
+    let exc = PyException::from_parts(OwnedTypeRef::Native(ty), exc_type, ExceptionArgs::Empty);
+    let heap_id = vm.heap.allocate(HeapData::Exception(Box::new(exc)));
+    if let Err(err) = init_exception_instance(heap_id, pos_vec, kwargs, vm) {
+        vm.heap.dec_ref(heap_id);
+        return Err(err);
+    }
+    Ok(Value::Ref(heap_id))
 }
 
 /// Simple lightweight representation of an exception.
 ///
 /// This is used for performance reasons for common exception patterns.
-/// Exception messages use `String` for owned storage.
+/// The message never grows. Store only its length and pointer so cached failures fit inline in futures.
 #[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SimpleException {
-    exc_type: ExcType,
-    arg: Option<String>,
+    pub(crate) exc_type: ExcType,
+    pub(crate) arg: Option<Box<str>>,
     /// Structured payload (e.g. unicode-error constructor fields), carried
     /// through catch/re-raise so it reaches the public `MontyException` when
     /// the exception escapes the sandbox.
     data: ExcData,
+    /// Offending name or module name for VM-raised `NameError` / `ImportError`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[expect(
+        clippy::box_collection,
+        reason = "thin pointer keeps RunError wrappers under the result_large_err limit"
+    )]
+    pub(crate) name: Option<Box<String>>,
 }
 
 /// An exception's `__cause__`, `__context__` and `__suppress_context__`.
 ///
 /// Both references are owned by the heap-resident exception and released by its
-/// `py_dec_ref_ids` and traced by the exception child walker. Context links
-/// that would loop are cut when attached, as CPython cuts them.
+/// `py_dec_ref_ids`.
 #[derive(Debug, Default, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionChain {
     /// Owned: set by `raise ... from`.
-    cause: Option<HeapId>,
+    pub(crate) cause: Option<HeapId>,
     /// Owned: the exception being handled when this one was raised.
-    context: Option<HeapId>,
+    pub(crate) context: Option<HeapId>,
     /// Set by `raise ... from`, hiding the context in a chained traceback.
-    suppress_context: bool,
+    pub(crate) suppress_context: bool,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionChain {
+    fn drop_with(self, ctx: &mut C) {
+        let Self { cause, context, .. } = self;
+        for id in cause.into_iter().chain(context) {
+            ctx.dec_ref(id);
+        }
+        // drop-lint: ignore drop ExceptionChain -- Both owned IDs were released above.
+    }
 }
 
 impl fmt::Display for SimpleException {
@@ -3258,7 +3288,8 @@ impl From<MontyException> for SimpleException {
         Self {
             exc_type: exc.exc_type(),
             data: exc.take_data(),
-            arg: exc.into_message(),
+            arg: exc.into_message().map(String::into_boxed_str),
+            name: None,
         }
     }
 }
@@ -3269,8 +3300,9 @@ impl SimpleException {
     pub fn new(exc_type: ExcType, arg: Option<String>) -> Self {
         Self {
             exc_type,
-            arg,
+            arg: arg.map(String::into_boxed_str),
             data: ExcData::None,
+            name: None,
         }
     }
 
@@ -3279,8 +3311,9 @@ impl SimpleException {
     pub fn new_msg(exc_type: ExcType, arg: impl fmt::Display) -> Self {
         Self {
             exc_type,
-            arg: Some(arg.to_string()),
+            arg: Some(arg.to_string().into_boxed_str()),
             data: ExcData::None,
+            name: None,
         }
     }
 
@@ -3291,6 +3324,7 @@ impl SimpleException {
             exc_type,
             arg: None,
             data: ExcData::None,
+            name: None,
         }
     }
 
@@ -3301,14 +3335,16 @@ impl SimpleException {
         self
     }
 
+    /// Attaches the offending name or module name for `NameError` / `ImportError`.
     #[must_use]
-    pub fn exc_type(&self) -> ExcType {
-        self.exc_type
+    pub fn with_name(mut self, name: &str) -> Self {
+        self.name = Some(Box::new(name.to_owned()));
+        self
     }
 
     #[must_use]
-    pub fn arg(&self) -> Option<&String> {
-        self.arg.as_ref()
+    pub fn exc_type(&self) -> ExcType {
+        self.exc_type
     }
 
     /// str() for an exception
@@ -3317,13 +3353,11 @@ impl SimpleException {
         match (self.exc_type, &self.arg) {
             // KeyError expecificaly uses repr of the key for str(exc)
             (ExcType::KeyError, Some(exc)) => StringRepr(exc).to_string(),
-            (_, Some(arg)) => arg.to_owned(),
+            (_, Some(arg)) => arg.to_string(),
             (_, None) => String::new(),
         }
     }
-}
 
-impl SimpleException {
     /// Returns the exception formatted as Python would repr it.
     pub fn py_repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
         // pydantic's `ValidationError.__repr__` is its `__str__`: the error listing.
@@ -3356,6 +3390,7 @@ impl SimpleException {
             exc: self,
             frame: Some(RawStackFrame::from_position(position)),
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: false,
         }
@@ -3374,165 +3409,1075 @@ impl SimpleException {
     }
 }
 
-/// Guest exception identity. Metadata stays heap-free; owned edges retain
-/// constructor/completion arguments and the original PEP 479 exception.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ExceptionObject {
-    #[serde(default)]
-    pub(crate) chain: Option<Box<ExceptionChain>>,
-    pub(crate) simple: SimpleException,
-    #[serde(default)]
-    pub(crate) args: Option<Value>,
+/// Positional arguments of an exception object, inline for 0 or 1 argument.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ExceptionArgs {
+    #[default]
+    #[serde(rename = "E")]
+    Empty,
+    /// One `str` argument, the shape every Rust-raised error materializes as.
+    #[serde(rename = "S")]
+    OneStr(String),
+    /// One arbitrary argument (`KeyError(42)`, `StopIteration(val)`). Owned.
+    #[serde(rename = "V")]
+    OneValue(Value),
+    /// Owned `HeapData::Tuple`: 2+ arguments, any `e.args = ...` assignment,
+    /// or after the first `e.args` read (so `e.args is e.args`).
+    #[serde(rename = "T")]
+    Tuple(HeapId),
 }
 
-impl From<SimpleException> for ExceptionObject {
-    fn from(simple: SimpleException) -> Self {
-        Self {
-            simple,
-            args: None,
-            chain: None,
+impl ExceptionArgs {
+    /// Constructs `ExceptionArgs` from a list of argument values.
+    pub(crate) fn from_values(mut values: Vec<Value>, vm: &mut VM<'_>) -> Self {
+        match values.len() {
+            0 => Self::Empty,
+            1 => Self::OneValue(values.remove(0)),
+            _ => {
+                let items = TupleVec::from_vec(values);
+                let tuple_val = Tuple::allocate(items, vm.heap);
+                let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
+                Self::Tuple(tuple_id)
+            }
         }
     }
-}
 
-impl Deref for ExceptionObject {
-    type Target = SimpleException;
-    fn deref(&self) -> &Self::Target {
-        &self.simple
+    /// Clones the exception args, incrementing heap refcounts if needed.
+    pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::OneStr(s) => Self::OneStr(s.clone()),
+            Self::OneValue(v) => Self::OneValue(v.clone_with_heap(heap)),
+            Self::Tuple(id) => {
+                heap.heap().inc_ref(*id);
+                Self::Tuple(*id)
+            }
+        }
+    }
+
+    /// Formats the exception arguments into a message string.
+    pub(crate) fn format_arg(&self, exc_type: ExcType, vm: &mut VM<'_>) -> RunResult<Option<String>> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::OneStr(s) => Ok(Some(s.clone())),
+            Self::OneValue(v) => {
+                if let Some(s) = v.as_str(vm) {
+                    Ok(Some(s.to_owned()))
+                } else {
+                    let v_clone = v.clone_with_heap(vm.heap);
+                    defer_drop!(v_clone, vm);
+                    let res = if exc_type == ExcType::KeyError {
+                        v_clone.py_repr(vm)
+                    } else {
+                        v_clone.py_str(vm)
+                    };
+                    match res {
+                        Ok(s_val) => {
+                            defer_drop!(s_val, vm);
+                            Ok(s_val.as_str(vm).map(ToOwned::to_owned))
+                        }
+                        Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
+                        Err(RunError::Exc(exc)) => {
+                            exc.drop_with(vm);
+                            Ok(Some("<exception str() failed>".to_owned()))
+                        }
+                    }
+                }
+            }
+            Self::Tuple(tuple_id) => {
+                let tuple_id = *tuple_id;
+                let slice_len = match vm.heap.get(tuple_id) {
+                    HeapData::Tuple(t) => t.as_slice().len(),
+                    _ => 0,
+                };
+                match slice_len {
+                    0 => Ok(None),
+                    1 => {
+                        let item = match vm.heap.get(tuple_id) {
+                            HeapData::Tuple(t) => t.as_slice()[0].clone_with_heap(vm.heap),
+                            _ => unreachable!(),
+                        };
+                        defer_drop!(item, vm);
+                        if let Some(s) = item.as_str(vm) {
+                            Ok(Some(s.to_owned()))
+                        } else {
+                            let res = if exc_type == ExcType::KeyError {
+                                item.py_repr(vm)
+                            } else {
+                                item.py_str(vm)
+                            };
+                            match res {
+                                Ok(s_val) => {
+                                    defer_drop!(s_val, vm);
+                                    Ok(s_val.as_str(vm).map(ToOwned::to_owned))
+                                }
+                                Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
+                                Err(RunError::Exc(exc)) => {
+                                    exc.drop_with(vm);
+                                    Ok(Some("<exception str() failed>".to_owned()))
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        vm.heap.inc_ref(tuple_id);
+                        let tuple_val = Value::Ref(tuple_id);
+                        defer_drop!(tuple_val, vm);
+                        match tuple_val.py_str(vm) {
+                            Ok(s_val) => {
+                                defer_drop!(s_val, vm);
+                                Ok(s_val.as_str(vm).map(ToOwned::to_owned))
+                            }
+                            Err(err @ (RunError::UncatchableExc(_) | RunError::Internal(_))) => Err(err),
+                            Err(RunError::Exc(exc)) => {
+                                exc.drop_with(vm);
+                                Ok(Some("<exception str() failed>".to_owned()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // drop-lint: ignore 3 drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
     }
 }
 
-impl ExceptionObject {
-    /// The `__cause__`, borrowed.
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionArgs {
+    fn drop_with(self, context: &mut C) {
+        match self {
+            Self::Empty | Self::OneStr(_) => {}
+            Self::OneValue(v) => v.drop_with(context),
+            Self::Tuple(id) => context.dec_ref(id),
+        }
+        // drop-lint: ignore drop ExceptionArgs -- DropWithContext::drop_with consumes self
+    }
+}
+
+/// Heap-resident exception object (`BaseException` instance or subclass).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PyException {
+    /// `Native(ty)` for built-in exceptions, `Class(id)` for user subclasses. Owned.
+    #[serde(rename = "C")]
+    pub(crate) class: OwnedTypeRef,
+    /// Nearest built-in exception type; authoritative for `except` fast paths and the host.
+    #[serde(rename = "T")]
+    pub(crate) exc_type: ExcType,
+    #[serde(rename = "A", default)]
+    pub(crate) args: ExceptionArgs,
+    /// A TaskGroup reports every failure to the host while its guest argument
+    /// is the tuple of original exceptions. Keep the summary across reraises.
+    #[serde(rename = "G", default, skip_serializing_if = "Option::is_none")]
+    group_summary: Option<Arc<str>>,
+    #[serde(rename = "D", default)]
+    pub(crate) data: ExcData,
+    #[serde(rename = "H", default)]
+    pub(crate) chain: Option<Box<ExceptionChain>>,
+    /// Instance `__dict__`, allocated on first attribute write.
+    #[serde(rename = "I", default)]
+    pub(crate) attrs: Option<Dict>,
+}
+
+impl PyException {
+    /// Creates a new exception with an optional message string.
+    #[must_use]
+    pub(crate) fn new(exc_type: ExcType, arg: Option<String>) -> Self {
+        Self {
+            class: OwnedTypeRef::Native(Type::from(exc_type)),
+            exc_type,
+            args: match arg {
+                Some(s) => ExceptionArgs::OneStr(s),
+                None => ExceptionArgs::Empty,
+            },
+            group_summary: None,
+            data: ExcData::None,
+            chain: None,
+            attrs: None,
+        }
+    }
+
+    /// Constructs an exception from constituent parts.
+    #[must_use]
+    pub(crate) fn from_parts(class: OwnedTypeRef, exc_type: ExcType, args: ExceptionArgs) -> Self {
+        Self {
+            class,
+            exc_type,
+            args,
+            group_summary: None,
+            data: ExcData::None,
+            chain: None,
+            attrs: None,
+        }
+    }
+
+    /// Keep the public diagnostic separate from the inspectable tuple of failures.
+    pub(crate) fn task_group(exceptions: Value, summary: String) -> Self {
+        let mut exc = Self::from_parts(
+            OwnedTypeRef::Native(Type::RuntimeError),
+            ExcType::RuntimeError,
+            ExceptionArgs::OneValue(exceptions),
+        );
+        exc.group_summary = Some(summary.into());
+        exc
+    }
+
+    /// Explicit assignment or reinitialization replaces the aggregate's original payload.
+    pub(crate) fn replace_args(&mut self, args: ExceptionArgs) -> ExceptionArgs {
+        self.group_summary = None;
+        mem::replace(&mut self.args, args)
+    }
+
+    /// Constructs an exception from a `SimpleException`.
+    #[must_use]
+    pub(crate) fn from_simple_exception(exc: &SimpleException, vm: &mut VM<'_>) -> Self {
+        let mut attrs: Option<Dict> = None;
+        if let Some(name) = exc.name.as_deref() {
+            let dict = attrs.get_or_insert_with(Dict::new);
+            let key = Value::from_str("name", vm.heap);
+            let val = Value::from_str(name.as_str(), vm.heap);
+            match dict.set_without_growth_check(key, val, vm) {
+                Ok(old) => old.drop_with(vm),
+                Err(err) => err.drop_with(vm),
+            }
+        }
+        if let Some(arg) = exc.arg.as_deref() {
+            let attr_name = match exc.exc_type {
+                ExcType::SystemExit => Some("code"),
+                ExcType::StopIteration => Some("value"),
+                _ => None,
+            };
+            if let Some(attr_name) = attr_name {
+                let dict = attrs.get_or_insert_with(Dict::new);
+                let key = Value::from_str(attr_name, vm.heap);
+                let val = Value::from_str(arg, vm.heap);
+                match dict.set_without_growth_check(key, val, vm) {
+                    Ok(old) => old.drop_with(vm),
+                    Err(err) => err.drop_with(vm),
+                }
+            }
+        }
+        Self {
+            class: OwnedTypeRef::Native(Type::from(exc.exc_type)),
+            exc_type: exc.exc_type,
+            args: match &exc.arg {
+                Some(s) => ExceptionArgs::OneStr(s.to_string()),
+                None => ExceptionArgs::Empty,
+            },
+            group_summary: None,
+            data: exc.data.clone(),
+            chain: None,
+            attrs,
+        }
+    }
+
+    /// Converts exception parts to a `SimpleException` for synchronous boundaries.
+    pub(crate) fn to_simple_exception_from_parts(
+        exc_type: ExcType,
+        args: ExceptionArgs,
+        data: ExcData,
+        vm: &mut VM<'_>,
+    ) -> RunResult<SimpleException> {
+        let res = args.format_arg(exc_type, vm);
+        args.drop_with(vm);
+        let arg = match res {
+            Ok(s) => s,
+            Err(RunError::Exc(exc)) => {
+                exc.drop_with(vm);
+                Some("<exception str() failed>".to_owned())
+            }
+            Err(terminal) => return Err(terminal),
+        };
+        Ok(SimpleException::new(exc_type, arg).with_data(data))
+    }
+
+    #[must_use]
+    pub(crate) fn exc_type(&self) -> ExcType {
+        self.exc_type
+    }
+
+    #[must_use]
+    pub(crate) fn class(&self) -> OwnedTypeRef {
+        self.class
+    }
+
+    #[must_use]
+    /// The exception's cause (`__cause__`), if any.
     pub(crate) fn cause(&self) -> Option<HeapId> {
         self.chain.as_ref().and_then(|chain| chain.cause)
     }
 
-    /// The `__context__`, borrowed.
+    /// The exception's context (`__context__`), if any.
     pub(crate) fn context(&self) -> Option<HeapId> {
         self.chain.as_ref().and_then(|chain| chain.context)
     }
 
-    /// `__suppress_context__`: whether this exception was raised with `from`.
+    /// Whether context is suppressed (`__suppress_context__`).
     pub(crate) fn suppress_context(&self) -> bool {
         self.chain.as_ref().is_some_and(|chain| chain.suppress_context)
     }
 
-    /// Replaces the cause with an owned reference and sets `__suppress_context__`,
-    /// returning the previous owned cause for the caller to release.
+    /// Sets the exception's cause (`__cause__`).
     pub(crate) fn set_cause(&mut self, cause: Option<HeapId>) -> Option<HeapId> {
         let chain = self.chain.get_or_insert_default();
         chain.suppress_context = true;
         mem::replace(&mut chain.cause, cause)
     }
 
-    /// Replaces the context with an owned reference, returning the previous owned
-    /// context for the caller to release.
+    /// Sets the exception's context (`__context__`).
     pub(crate) fn set_context(&mut self, context: Option<HeapId>) -> Option<HeapId> {
         mem::replace(&mut self.chain.get_or_insert_default().context, context)
     }
 
-    /// Both owned chain references, for `py_dec_ref_ids`.
-    pub(crate) fn owned_chain_ids(&self) -> impl Iterator<Item = HeapId> {
-        self.chain
-            .iter()
-            .flat_map(|chain| chain.cause.into_iter().chain(chain.context))
+    /// Sets whether context is suppressed (`__suppress_context__`).
+    pub(crate) fn set_suppress_context(&mut self, suppress: bool) {
+        self.chain.get_or_insert_default().suppress_context = suppress;
     }
 
-    /// Visit each owned edge once; containers supply their own element edges.
-    pub(crate) fn for_each_child_id(&self, mut visit: impl FnMut(HeapId)) {
-        for id in self.owned_chain_ids() {
-            visit(id);
-        }
-        if let Some(Value::Ref(id)) = &self.args {
-            visit(*id);
-        }
+    /// Visit the same owners that destruction releases, including attribute keys and values.
+    pub(crate) fn for_each_child_id(&self, visit: impl FnMut(HeapId)) {
+        self.child_ids().for_each(visit);
     }
-}
 
-impl HeapItem for ExceptionObject {
-    fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
-        self.for_each_child_id(|id| stack.push(id));
-        #[cfg(feature = "memory-model-checks")]
-        if let Some(value) = &mut self.args {
-            value.dec_ref_forget();
-        }
+    /// Borrow a stored message without invoking user code or copying a potentially large string.
+    pub(crate) fn message<'a>(&'a self, heap: &'a Heap, interns: &'a Interns) -> Option<&'a str> {
+        self.group_summary.as_deref().or_else(|| self.string_arg(heap, interns))
     }
-}
 
-impl<'h> HeapRead<'h, ExceptionObject> {
-    pub(crate) fn py_type(&self, vm: &VM<'h>) -> TypeRef {
-        Type::from(self.get(vm.heap).exc_type()).into()
-    }
-    /// Charge recursion for guest argument formatting and share cycle tracking.
-    pub(crate) fn exception_repr(&self, f: &mut impl Write, vm: &mut VM<'h>, ids: &mut LazyHeapSet) -> RunResult<()> {
-        if self.get(vm.heap).args.is_none() {
-            return Ok(self.get(vm.heap).simple.py_repr_fmt(f)?);
+    /// A host value can carry a single string argument, never a group summary in its place.
+    pub(crate) fn string_arg<'a>(&'a self, heap: &'a Heap, interns: &'a Interns) -> Option<&'a str> {
+        match &self.args {
+            ExceptionArgs::Empty => None,
+            ExceptionArgs::OneStr(s) => Some(s),
+            ExceptionArgs::OneValue(value) => value.as_str_heap(heap, interns),
+            ExceptionArgs::Tuple(id) => match heap.get(*id) {
+                HeapData::Tuple(t) => match t.as_slice() {
+                    [value] => value.as_str_heap(heap, interns),
+                    _ => None,
+                },
+                _ => unreachable!("exception args are a tuple"),
+            },
         }
-        let mut guard = vm.recursion_guard()?;
-        let vm = &mut *guard;
-        let object = self.get(vm.heap);
-        let args = object.args.as_ref().expect("owned args checked above");
-        let kind: &'static str = object.exc_type().into();
-        write!(f, "{kind}(")?;
-        let Value::Ref(id) = args else {
-            unreachable!("exception tuple")
+    }
+
+    /// Capture the diagnostic separately from the guest object's owned references.
+    pub(crate) fn diagnostic(&self, vm: &VM<'_>) -> SimpleException {
+        SimpleException::new(self.exc_type, self.message(vm.heap, vm.interns).map(str::to_owned))
+            .with_data(self.data.clone())
+    }
+
+    /// Yields all heap references owned directly by this exception.
+    pub(crate) fn child_ids(&self) -> impl Iterator<Item = HeapId> + '_ {
+        let class_id = match self.class {
+            OwnedTypeRef::Class(id) => Some(id),
+            OwnedTypeRef::Native(_) => None,
         };
-        let HeapData::Tuple(tuple) = vm.heap.get(*id) else {
-            unreachable!("exception tuple")
+        let arg_id = match &self.args {
+            ExceptionArgs::OneValue(Value::Ref(id)) => Some(*id),
+            ExceptionArgs::Tuple(id) => Some(*id),
+            _ => None,
         };
-        let items: Vec<Value> = tuple.as_slice().iter().map(|v| v.clone_with_heap(vm.heap)).collect();
-        defer_drop!(items, vm);
-        for (i, item) in items.iter().enumerate() {
-            if i != 0 {
-                f.write_str(", ")?;
+        let chain_ids = self
+            .chain
+            .as_deref()
+            .into_iter()
+            .flat_map(|c| c.cause.into_iter().chain(c.context));
+        let attr_ids = self.attrs.as_ref().into_iter().flat_map(|attrs| {
+            attrs.into_iter().flat_map(|(k, v)| {
+                let k_id = match k {
+                    Value::Ref(id) => Some(*id),
+                    _ => None,
+                };
+                let v_id = match v {
+                    Value::Ref(id) => Some(*id),
+                    _ => None,
+                };
+                k_id.into_iter().chain(v_id)
+            })
+        });
+        class_id.into_iter().chain(arg_id).chain(chain_ids).chain(attr_ids)
+    }
+
+    /// A new reference to `StopIteration.value`: the stored value, else the message
+    /// of one built from text alone (raised by the host), else `None`.
+    pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
+        if let Some(attrs) = &self.attrs
+            && let Some(val) = attrs.get_by_str("value", vm.heap, vm.interns)
+        {
+            return val.clone_with_heap(vm.heap);
+        }
+        match &self.args {
+            ExceptionArgs::OneValue(v) => v.clone_with_heap(vm.heap),
+            ExceptionArgs::OneStr(s) => Value::from_str(s.as_str(), vm.heap),
+            ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
+                HeapData::Tuple(t) => t.as_slice().first().map_or(Value::None, |v| v.clone_with_heap(vm.heap)),
+                _ => Value::None,
+            },
+            ExceptionArgs::Empty => Value::None,
+        }
+    }
+
+    /// The `StopIteration` a generator's `return value` raises: no arguments for
+    /// `None`, else the value itself, also as the message when it is a string.
+    pub(crate) fn stop_iteration(value: Value, vm: &mut VM<'_>) -> Self {
+        let is_none = matches!(value, Value::None);
+        let (args, attrs) = if is_none {
+            value.drop_with(vm);
+            (ExceptionArgs::Empty, None)
+        } else {
+            let mut dict = Dict::new();
+            let key = Value::from_str("value", vm.heap);
+            match dict.set_without_growth_check(key, value.clone_with_heap(vm.heap), vm) {
+                Ok(old) => old.drop_with(vm),
+                Err(err) => err.drop_with(vm),
             }
-            item.py_repr_fmt(f, vm, ids)?;
+            (ExceptionArgs::OneValue(value), Some(dict))
+        };
+        Self {
+            class: OwnedTypeRef::Native(Type::StopIteration),
+            exc_type: ExcType::StopIteration,
+            args,
+            group_summary: None,
+            data: ExcData::None,
+            chain: None,
+            attrs,
+        }
+    }
+}
+
+struct ExceptionAttrsSource<'a, 'h>(&'a HeapObjectRead<'h, PyException>);
+
+impl<'h> TableSource<'h> for ExceptionAttrsSource<'_, 'h> {
+    type Entry = DictEntry;
+
+    fn table<'r>(&'r self, vm: &'r VM<'h>) -> &'r PyHashTable<DictEntry> {
+        self.0.get(vm.heap).attrs.as_ref().expect("attrs exist").table()
+    }
+}
+
+impl<'h> HeapObjectRead<'h, PyException> {
+    /// Copies this exception for shallow copying matching CPython's
+    /// `BaseException.__reduce__`, keeping type, args, and attrs, but clearing
+    /// `__cause__` and `__context__`.
+    pub(crate) fn shallow_copy(&self, vm: &mut VM<'h>) -> RunResult<PyException> {
+        let (extra_bytes, contains_refs) = {
+            let exc = self.get(vm.heap);
+            let arg_bytes = match &exc.args {
+                ExceptionArgs::OneStr(s) => s.len(),
+                _ => 0,
+            };
+            (
+                arg_bytes.saturating_add(exc_data_clone_size(&exc.data)),
+                exc.attrs.as_ref().map(Dict::has_refs),
+            )
+        };
+        vm.heap.tracker().check_allocation(extra_bytes)?;
+        let attrs = if let Some(contains_refs) = contains_refs {
+            let table = ExceptionAttrsSource(self).copy_table(vm)?;
+            Some(Dict::from_table(table, contains_refs))
+        } else {
+            None
+        };
+        let exc = self.get(vm.heap);
+        Ok(PyException {
+            class: exc.class.clone_with_heap(vm.heap),
+            exc_type: exc.exc_type,
+            args: exc.args.clone_with_heap(vm.heap),
+            group_summary: exc.group_summary.clone(),
+            data: exc.data.clone(),
+            chain: None,
+            attrs,
+        })
+    }
+
+    /// Computes `str(exc)` as a Python `str` `Value`.
+    fn py_str_value(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        vm.heap.tracker().check_memory_time()?;
+        let (exc_type, args_copy) = {
+            let exc = self.get(vm.heap);
+            (exc.exc_type, exc.args.clone_with_heap(vm.heap))
+        };
+        defer_drop!(args_copy, vm);
+        match args_copy {
+            ExceptionArgs::Empty => Ok(Value::from_str("", vm.heap)),
+            ExceptionArgs::OneStr(s) => {
+                if exc_type == ExcType::KeyError {
+                    let repr_str = StringRepr(s).to_string();
+                    vm.heap.tracker().check_allocation(repr_str.len())?;
+                    Ok(Value::from_str(repr_str, vm.heap))
+                } else {
+                    vm.heap.tracker().check_allocation(s.len())?;
+                    Ok(Value::from_str(s.clone(), vm.heap))
+                }
+            }
+            ExceptionArgs::OneValue(v) => {
+                if let Some(s) = v.as_str(vm) {
+                    if exc_type == ExcType::KeyError {
+                        let repr_str = StringRepr(s).to_string();
+                        vm.heap.tracker().check_allocation(repr_str.len())?;
+                        Ok(Value::from_str(repr_str, vm.heap))
+                    } else {
+                        Ok(v.clone_with_heap(vm.heap))
+                    }
+                } else {
+                    let mut guard = vm.recursion_guard()?;
+                    let vm = &mut *guard;
+                    let v_clone = v.clone_with_heap(vm.heap);
+                    defer_drop!(v_clone, vm);
+                    if exc_type == ExcType::KeyError {
+                        v_clone.py_repr(vm)
+                    } else {
+                        v_clone.py_str(vm)
+                    }
+                }
+            }
+            ExceptionArgs::Tuple(id) => {
+                let slice_len = match vm.heap.get(*id) {
+                    HeapData::Tuple(t) => t.as_slice().len(),
+                    _ => 0,
+                };
+                match slice_len {
+                    0 => Ok(Value::from_str("", vm.heap)),
+                    1 => {
+                        let item = match vm.heap.get(*id) {
+                            HeapData::Tuple(t) => t.as_slice()[0].clone_with_heap(vm.heap),
+                            _ => unreachable!(),
+                        };
+                        defer_drop!(item, vm);
+                        if let Some(s) = item.as_str(vm) {
+                            if exc_type == ExcType::KeyError {
+                                let repr_str = StringRepr(s).to_string();
+                                vm.heap.tracker().check_allocation(repr_str.len())?;
+                                Ok(Value::from_str(repr_str, vm.heap))
+                            } else {
+                                Ok(item.clone_with_heap(vm.heap))
+                            }
+                        } else {
+                            let mut guard = vm.recursion_guard()?;
+                            let vm = &mut *guard;
+                            if exc_type == ExcType::KeyError {
+                                item.py_repr(vm)
+                            } else {
+                                item.py_str(vm)
+                            }
+                        }
+                    }
+                    _ => {
+                        let mut guard = vm.recursion_guard()?;
+                        let vm = &mut *guard;
+                        vm.heap.inc_ref(*id);
+                        let tuple_val = Value::Ref(*id);
+                        defer_drop!(tuple_val, vm);
+                        tuple_val.py_str(vm)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Formats `repr(exc)` into a writer.
+    fn repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        vm.heap.tracker().check_memory_time()?;
+        let (type_name, args_copy, data_copy) = {
+            let exc = self.get(vm.heap);
+            let name = match exc.class {
+                OwnedTypeRef::Native(ty) => ty.name().to_owned(),
+                OwnedTypeRef::Class(id) => match vm.heap.get(id) {
+                    HeapData::Class(c) => c.name().as_str(vm.heap, vm.interns).to_owned(),
+                    _ => "Exception".to_owned(),
+                },
+            };
+            (name, exc.args.clone_with_heap(vm.heap), exc.data.clone())
+        };
+        defer_drop!(args_copy, vm);
+        // pydantic's `ValidationError.__repr__` is its `__str__`: the error listing.
+        if self.get(vm.heap).exc_type == ExcType::ValidationError
+            && let ExceptionArgs::OneStr(message) = &args_copy
+        {
+            return Ok(f.write_str(message)?);
+        }
+        // A `PydanticUserError` shows its class name and `message`, without the URL `str()` adds.
+        if let ExcData::PydanticUser(data) = &data_copy {
+            let class_name = type_name.rsplit('.').next().unwrap_or(&type_name);
+            write!(f, "{class_name}(")?;
+            string_repr_fmt(&data.message, f)?;
+            return Ok(f.write_char(')')?);
+        }
+        write!(f, "{type_name}(")?;
+        match args_copy {
+            ExceptionArgs::Empty => {}
+            ExceptionArgs::OneStr(s) => string_repr_fmt(s, f)?,
+            ExceptionArgs::OneValue(v) => {
+                if let Some(s) = v.as_str(vm) {
+                    string_repr_fmt(s, f)?;
+                } else {
+                    let mut guard = vm.recursion_guard()?;
+                    let vm = &mut *guard;
+                    v.py_repr_fmt(f, vm, heap_ids)?;
+                }
+            }
+            ExceptionArgs::Tuple(id) => {
+                let len = match vm.heap.get(*id) {
+                    HeapData::Tuple(t) => t.as_slice().len(),
+                    _ => 0,
+                };
+                let mut all_strings = true;
+                for i in 0..len {
+                    vm.heap.tracker().check_memory_time_every(i)?;
+                    let is_str = match vm.heap.get(*id) {
+                        HeapData::Tuple(t) => t.as_slice()[i].as_str(vm).is_some(),
+                        _ => false,
+                    };
+                    if !is_str {
+                        all_strings = false;
+                        break;
+                    }
+                }
+                if all_strings {
+                    for i in 0..len {
+                        vm.heap.tracker().check_memory_time_every(i)?;
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        let s = match vm.heap.get(*id) {
+                            HeapData::Tuple(t) => t.as_slice()[i].as_str(vm).unwrap(),
+                            _ => unreachable!(),
+                        };
+                        string_repr_fmt(s, f)?;
+                    }
+                } else {
+                    let mut guard = vm.recursion_guard()?;
+                    let vm = &mut *guard;
+                    for i in 0..len {
+                        vm.heap.tracker().check_memory_time_every(i)?;
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        let item = match vm.heap.get(*id) {
+                            HeapData::Tuple(t) => t.as_slice()[i].clone_with_heap(vm.heap),
+                            _ => unreachable!(),
+                        };
+                        defer_drop!(item, vm);
+                        item.py_repr_fmt(f, vm, heap_ids)?;
+                    }
+                }
+            }
         }
         f.write_char(')')?;
         Ok(())
     }
-    /// String conversion runs guest formatting only when explicitly requested.
-    pub(crate) fn exception_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
-        if self.get(vm.heap).args.is_none() {
-            return Ok(Value::from_str(self.get(vm.heap).simple.py_str(), vm.heap));
+
+    /// Gets an attribute from this exception.
+    fn getattr_inner(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+        let name = attr.static_string(vm);
+        let name_str = attr.as_str(vm);
+        let exc = self.get(vm.heap);
+        let exc_type = exc.exc_type;
+        match name {
+            Some(StaticStrings::DunderCause) => return Some(CallResult::Value(chained_value(exc.cause(), vm))),
+            Some(StaticStrings::DunderContext) => return Some(CallResult::Value(chained_value(exc.context(), vm))),
+            Some(StaticStrings::DunderSuppressContext) => {
+                return Some(CallResult::Value(Value::Bool(exc.suppress_context())));
+            }
+            Some(StaticStrings::Args) => {}
+            _ if name_str == "args" => {}
+            _ => {
+                if let Some(val) = exc
+                    .attrs
+                    .as_ref()
+                    .and_then(|attrs| attrs.get_by_str(name_str, vm.heap, vm.interns))
+                {
+                    let val = val.clone_with_heap(vm.heap);
+                    return Some(CallResult::Value(val));
+                }
+                if let OwnedTypeRef::Class(class_id) = exc.class
+                    && let Some(member) = class_lookup(class_id, name_str, vm.heap, vm.interns)
+                {
+                    let member = member.clone_with_heap(vm.heap);
+                    if is_method_value(&member, vm)
+                        && let Some(receiver_id) = implicit_receiver(name_str, self.id(), class_id)
+                    {
+                        let receiver = if receiver_id == self.id() {
+                            self.clone_value(vm.heap)
+                        } else {
+                            vm.heap.inc_ref(receiver_id);
+                            Value::Ref(receiver_id)
+                        };
+                        return Some(CallResult::Value(BoundMethod::allocate(receiver, member, vm.heap)));
+                    }
+                    return Some(CallResult::Value(member));
+                }
+                if name_str == "__init__" {
+                    let member = Value::Builtin(Builtins::Function(BuiltinsFunctions::BaseExceptionInit));
+                    let self_val = self.clone_value(vm.heap);
+                    return Some(CallResult::Value(BoundMethod::allocate(self_val, member, vm.heap)));
+                }
+                if name_str == "value" && Type::from(exc_type).is_subclass_of(Type::StopIteration) {
+                    return Some(CallResult::Value(Value::None));
+                }
+                if name_str == "code" && Type::from(exc_type).is_subclass_of(Type::SystemExit) {
+                    return Some(CallResult::Value(Value::None));
+                }
+                if (name_str == "name" || name_str == "obj")
+                    && Type::from(exc_type).is_subclass_of(Type::AttributeError)
+                {
+                    return Some(CallResult::Value(Value::None));
+                }
+                if name_str == "name" && Type::from(exc_type).is_subclass_of(Type::NameError) {
+                    return Some(CallResult::Value(Value::None));
+                }
+                if (name_str == "name" || name_str == "path") && Type::from(exc_type).is_subclass_of(Type::ImportError)
+                {
+                    return Some(CallResult::Value(Value::None));
+                }
+                return match &exc.data {
+                    ExcData::Validation(data) => pydantic::errors::getattr(data, attr, vm),
+                    ExcData::PydanticUser(data) => pydantic::errors::user_error_getattr(data, attr, vm),
+                    _ => None,
+                }
+                .map(CallResult::Value);
+            }
         }
-        let mut guard = vm.recursion_guard()?;
-        let vm = &mut *guard;
-        let object = self.get(vm.heap);
-        let args = object.args.as_ref().expect("owned args checked above");
-        let Value::Ref(id) = args else {
-            unreachable!("exception tuple")
-        };
-        let HeapData::Tuple(tuple) = vm.heap.get(*id) else {
-            unreachable!("exception tuple")
-        };
-        let item = match tuple.as_slice() {
-            [] => return Ok(Value::from_str("", vm.heap)),
-            [one] => one.clone_with_heap(vm.heap),
-            _ => args.clone_with_heap(vm.heap),
-        };
-        defer_drop!(item, vm);
-        item.py_str(vm)
-    }
-    /// Clone the original args element, never reconstructing an owning payload.
-    pub(crate) fn stop_value(&self, vm: &VM<'h>) -> Value {
-        let object = self.get(vm.heap);
-        if let Some(Value::Ref(id)) = &object.args {
-            let HeapData::Tuple(tuple) = vm.heap.get(*id) else {
-                unreachable!("exception args tuple")
-            };
-            tuple
-                .as_slice()
-                .first()
-                .map_or(Value::None, |v| v.clone_with_heap(vm.heap))
-        } else if let Some(arg) = object.arg() {
-            Value::from_str(arg.as_str(), vm.heap)
-        } else {
-            Value::None
+
+        {
+            let exc = self.get(vm.heap);
+            match &exc.data {
+                ExcData::Validation(_) => return Some(CallResult::Value(vm.heap.get_empty_tuple())),
+                ExcData::PydanticUser(data) => {
+                    let msg = Value::from_str(data.message.as_str(), vm.heap);
+                    return Some(CallResult::Value(Tuple::allocate(smallvec::smallvec![msg], vm.heap)));
+                }
+                _ => {}
+            }
         }
+
+        let old_args = {
+            let exc = self.get_mut(vm.heap);
+            mem::replace(&mut exc.args, ExceptionArgs::Empty)
+        };
+        let tuple_val = match old_args {
+            ExceptionArgs::Tuple(id) => {
+                let exc = self.get_mut(vm.heap);
+                mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
+                vm.heap.inc_ref(id);
+                Value::Ref(id)
+            }
+            ExceptionArgs::Empty => {
+                let t = vm.heap.get_empty_tuple();
+                if let Value::Ref(id) = t {
+                    let exc = self.get_mut(vm.heap);
+                    mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
+                    vm.heap.inc_ref(id);
+                }
+                t
+            }
+            ExceptionArgs::OneStr(s) => {
+                let str_val = Value::from_str(s, vm.heap);
+                let t = Tuple::allocate(smallvec::smallvec![str_val], vm.heap);
+                if let Value::Ref(id) = t {
+                    let exc = self.get_mut(vm.heap);
+                    mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
+                    vm.heap.inc_ref(id);
+                }
+                t
+            }
+            ExceptionArgs::OneValue(val) => {
+                let t = Tuple::allocate(smallvec::smallvec![val], vm.heap);
+                if let Value::Ref(id) = t {
+                    let exc = self.get_mut(vm.heap);
+                    mem::replace(&mut exc.args, ExceptionArgs::Tuple(id)).drop_with(vm);
+                    vm.heap.inc_ref(id);
+                }
+                t
+            }
+        };
+        Some(CallResult::Value(tuple_val))
     }
 
+    /// Sets an attribute on this exception.
+    fn set_attr_inner(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let name_str = name.as_str(vm);
+        if name_str == "args" {
+            let items: TupleVec = collect_owned_iterable(value, vm)?;
+            let tuple_val = Tuple::allocate(items, vm.heap);
+            let tuple_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
+            let old_args = {
+                let exc = self.get_mut(vm.heap);
+                exc.replace_args(ExceptionArgs::Tuple(tuple_id))
+            };
+            old_args.drop_with(vm);
+            Ok(())
+        } else if name_str == "__cause__" {
+            let cause_id = match value {
+                Value::None => None,
+                Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => value.into_ref_id(),
+                other => {
+                    other.drop_with(vm);
+                    return Err(ExcType::type_error(
+                        "exception cause must be None or derive from BaseException",
+                    ));
+                }
+            };
+            let old_cause = {
+                let exc = self.get_mut(vm.heap);
+                exc.set_suppress_context(true);
+                exc.set_cause(cause_id)
+            };
+            if let Some(old_id) = old_cause {
+                vm.heap.dec_ref(old_id);
+            }
+            Ok(())
+        } else if name_str == "__context__" {
+            let context_id = match value {
+                Value::None => None,
+                Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Exception(_)) => value.into_ref_id(),
+                other => {
+                    other.drop_with(vm);
+                    return Err(ExcType::type_error(
+                        "exception context must be None or derive from BaseException",
+                    ));
+                }
+            };
+            let old_context = {
+                let exc = self.get_mut(vm.heap);
+                exc.set_context(context_id)
+            };
+            if let Some(old_id) = old_context {
+                vm.heap.dec_ref(old_id);
+            }
+            Ok(())
+        } else if name_str == "__suppress_context__" {
+            let suppress = match value {
+                Value::Bool(b) => b,
+                other => {
+                    other.drop_with(vm);
+                    return Err(ExcType::type_error("attribute value type must be bool"));
+                }
+            };
+            {
+                let exc = self.get_mut(vm.heap);
+                exc.set_suppress_context(suppress);
+            }
+            Ok(())
+        } else if name_str == "__class__" {
+            value.drop_with(vm);
+            Err(ExcType::type_error(
+                "__class__ assignment only supported for mutable types or ModuleType subclasses",
+            ))
+        } else {
+            let key = Value::from_str(name_str, vm.heap);
+            let mut attrs = {
+                let exc = self.get_mut(vm.heap);
+                exc.attrs.take().unwrap_or_default()
+            };
+            let old_val = match attrs.set(key, value, vm) {
+                Ok(old) => old,
+                Err(err) => {
+                    let exc = self.get_mut(vm.heap);
+                    exc.attrs.replace(attrs).drop_with(vm);
+                    return Err(err);
+                }
+            };
+            {
+                let exc = self.get_mut(vm.heap);
+                exc.attrs.replace(attrs).drop_with(vm);
+            }
+            if let Some(old) = old_val {
+                old.drop_with(vm);
+            }
+            Ok(())
+        }
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyException> {
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).class.borrow()
+    }
+
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        self.repr_fmt(f, vm, heap_ids)
+    }
+
+    fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+        self.py_str_value(vm)
+    }
+
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(self.getattr_inner(attr, vm))
+    }
+
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        self.set_attr_inner(name, value, vm)
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        let attr_str = attr.as_str(vm).to_owned();
+        if let Some(callable) = self
+            .get(vm.heap)
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get_by_str(&attr_str, vm.heap, vm.interns))
+        {
+            let callable = callable.clone_with_heap(vm.heap);
+            defer_drop!(callable, vm);
+            return vm.call_function(callable, args);
+        }
+        if let OwnedTypeRef::Class(class_id) = self.get(vm.heap).class()
+            && let Some(member) =
+                class_lookup(class_id, &attr_str, vm.heap, vm.interns).map(|v| v.clone_with_heap(vm.heap))
+        {
+            defer_drop!(member, vm);
+            return call_class_member(class_id, self.id(), &attr_str, member, args, vm);
+        }
+        if attr_str == "__init__" {
+            let (pos_vec, kwargs) = args.into_vec_parts();
+            init_exception_instance(self.id(), pos_vec, kwargs, vm)?;
+            Ok(CallResult::Value(Value::None))
+        } else {
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(self.py_type_name(vm), &attr_str))
+        }
+    }
+}
+
+impl<'h> PyDeepCopy<'h> for HeapRead<'h, PyException> {
+    fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (extra_bytes, exc_type, attrs_len) = {
+            let exc_ref = self.get(vm.heap);
+            let arg_bytes = match &exc_ref.args {
+                ExceptionArgs::OneStr(s) => s.len(),
+                _ => 0,
+            };
+            (
+                arg_bytes.saturating_add(exc_data_clone_size(&exc_ref.data)),
+                exc_ref.exc_type,
+                exc_ref.attrs.as_ref().map(Dict::len),
+            )
+        };
+        vm.heap.tracker().check_allocation(extra_bytes)?;
+        let (class, args_to_copy, data) = {
+            let exc_ref = self.get(vm.heap);
+            (
+                exc_ref.class.clone_with_heap(vm.heap),
+                exc_ref.args.clone_with_heap(vm.heap),
+                exc_ref.data.clone(),
+            )
+        };
+        defer_drop!(args_to_copy, vm);
+
+        let mut shell = PyException::from_parts(class, exc_type, ExceptionArgs::Empty);
+        shell.group_summary.clone_from(&self.get(vm.heap).group_summary);
+        let copy_id = vm.heap.allocate(HeapData::Exception(Box::new(shell)));
+        let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
+        let (copy, vm) = guard.as_parts_mut();
+        memo.insert(source, copy, vm)?;
+
+        // 1. Deep-copy args. In CPython's `BaseException.__reduce__`, arguments are
+        // unpacked and copied elementwise into a new tuple rather than deep-copying
+        // the tuple container itself.
+        let copied_args = match args_to_copy {
+            ExceptionArgs::Empty => ExceptionArgs::Empty,
+            ExceptionArgs::OneStr(s) => ExceptionArgs::OneStr(s.clone()),
+            ExceptionArgs::OneValue(v) => {
+                let v_copy = deep_copy(v, memo, vm)?;
+                ExceptionArgs::OneValue(v_copy)
+            }
+            ExceptionArgs::Tuple(tuple_id) => {
+                let len = match vm.heap.get(*tuple_id) {
+                    HeapData::Tuple(t) => t.as_slice().len(),
+                    _ => 0,
+                };
+                vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
+                let mut copied_items = TupleVec::with_capacity(len);
+                for i in 0..len {
+                    if let Err(err) = vm.heap.tracker().check_memory_time_every(i) {
+                        copied_items.drop_with(vm);
+                        return Err(err.into());
+                    }
+                    let item = match vm.heap.get(*tuple_id) {
+                        HeapData::Tuple(t) => t.as_slice()[i].clone_with_heap(vm.heap),
+                        _ => unreachable!(),
+                    };
+                    defer_drop!(item, vm);
+                    let res = deep_copy(item, memo, vm);
+                    match res {
+                        Ok(copied) => copied_items.push(copied),
+                        Err(err) => {
+                            copied_items.drop_with(vm);
+                            return Err(err);
+                        }
+                    }
+                }
+                let tuple_val = Tuple::allocate(copied_items, vm.heap);
+                let copied_id = tuple_val.into_ref_id().expect("tuple is a heap reference");
+                ExceptionArgs::Tuple(copied_id)
+            }
+        };
+
+        // Attach args & data early so they are freed on error
+        let prev_args = {
+            let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
+                unreachable!("allocated an exception");
+            };
+            let exc_mut = copy_exc.get_mut(vm.heap);
+            exc_mut.data = data;
+            mem::replace(&mut exc_mut.args, copied_args)
+        };
+        prev_args.drop_with(vm);
+
+        // 2. Deep-copy attrs if any
+        if let Some(expected_len) = attrs_len {
+            {
+                let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
+                    unreachable!("allocated an exception");
+                };
+                copy_exc.get_mut(vm.heap).attrs.replace(Dict::new()).drop_with(vm);
+            }
+            if expected_len > 0 {
+                let mut cursor = TableCursor::new(expected_len);
+                for index in 0.. {
+                    vm.heap.tracker().check_time_every(index)?;
+                    let opt_pair = {
+                        let exc_ref = self.get(vm.heap);
+                        exc_ref
+                            .attrs
+                            .as_ref()
+                            // drop-lint: ignore call std::result::Result<std::option::Option<(value::Value, value::Value)>, exception_private::RunError> -- Option::transpose preserves ownership
+                            .and_then(|d| d.clone_next_pair(&mut cursor, vm.heap).transpose())
+                    };
+                    let Some(pair_res) = opt_pair else {
+                        break;
+                    };
+                    let (key, value) = pair_res?;
+                    let (key_copy, value_copy) = deep_copy_pair(key, value, memo, vm)?;
+                    let mut attrs = {
+                        let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
+                            unreachable!("allocated an exception");
+                        };
+                        copy_exc.get_mut(vm.heap).attrs.take().unwrap()
+                    };
+                    let set_res = attrs.set(key_copy, value_copy, vm);
+                    {
+                        let HeapReadOutput::Exception(copy_exc) = vm.heap.read(copy_id) else {
+                            unreachable!("allocated an exception");
+                        };
+                        copy_exc.get_mut(vm.heap).attrs.replace(attrs).drop_with(vm);
+                    }
+                    if let Some(replaced) = set_res? {
+                        replaced.drop_with(vm);
+                    }
+                }
+            }
+        }
+
+        // 3. Chain references: matching CPython's `BaseException.__reduce__`,
+        // `__cause__` and `__context__` are cleared to `None` on deepcopy as well.
+
+        let (copy, _) = guard.into_parts();
+        Ok(copy)
+    }
+}
+
+impl<'h> HeapObjectRead<'h, PyException> {
     /// Share the payload so validation methods can allocate while reading it.
     /// Host exceptions without structured data must fail before argument binding.
     pub(crate) fn validation_data(
@@ -3548,38 +4493,6 @@ impl<'h> HeapRead<'h, ExceptionObject> {
             let type_name: &'static str = exc.exc_type.into();
             args.drop_with(vm);
             Err(ExcType::attribute_error(type_name, method))
-        }
-    }
-
-    pub(crate) fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
-        let object = self.get(vm.heap);
-        match attr.as_str(vm) {
-            "__cause__" => Some(CallResult::Value(chained_value(object.cause(), vm))),
-            "__context__" => Some(CallResult::Value(chained_value(object.context(), vm))),
-            "__suppress_context__" => Some(CallResult::Value(Value::Bool(object.suppress_context()))),
-            "args" => {
-                if let Some(args) = &object.args {
-                    return Some(CallResult::Value(args.clone_with_heap(vm.heap)));
-                }
-                let arg = match &object.data {
-                    ExcData::Validation(_) => None,
-                    ExcData::PydanticUser(data) => Some(data.message.as_str()),
-                    _ => object.arg().map(String::as_str),
-                };
-                let elements = if let Some(arg) = arg {
-                    smallvec![Value::from_str(arg, vm.heap)]
-                } else {
-                    smallvec![]
-                };
-                Some(CallResult::Value(Tuple::allocate(elements, vm.heap)))
-            }
-            "value" if object.exc_type() == ExcType::StopIteration => Some(CallResult::Value(self.stop_value(vm))),
-            _ => match &object.data {
-                ExcData::Validation(data) => pydantic::errors::getattr(data, attr, vm),
-                ExcData::PydanticUser(data) => pydantic::errors::user_error_getattr(data, attr, vm),
-                _ => None,
-            }
-            .map(CallResult::Value),
         }
     }
 }
@@ -3599,7 +4512,11 @@ fn chained_value(id: Option<HeapId>, vm: &VM<'_>) -> Value {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExceptionRaise {
     pub exc: SimpleException,
-    #[serde(default)]
+    /// A synchronous Python callback has already chained this raise. Consume
+    /// the flag on re-entry, before the caller can overwrite the inner context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) from_sync_boundary: bool,
+    /// An owned reference retained across synchronous calls, task failures and snapshots.
     pub(crate) object: Option<Value>,
     /// Innermost executed frame, with callers linked as parents.
     pub frame: Option<RawStackFrame>,
@@ -3619,6 +4536,7 @@ impl From<SimpleException> for ExceptionRaise {
             exc,
             frame: None,
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: false,
         }
@@ -3631,6 +4549,7 @@ impl From<MontyException> for ExceptionRaise {
             exc: exc.into(),
             frame: None,
             snippet_frame: None,
+            from_sync_boundary: false,
             object: None,
             hide_caret: false,
         }
@@ -3641,8 +4560,10 @@ impl ExceptionRaise {
     /// Heap bytes a clone allocates for the message, structured payload, and frames.
     fn clone_allocation_size(&self) -> usize {
         self.exc
-            .arg()
-            .map_or(0, String::len)
+            .arg
+            .as_deref()
+            .map_or(0, str::len)
+            .saturating_add(self.exc.name.as_deref().map_or(0, String::len))
             .saturating_add(exc_data_clone_size(&self.exc.data))
             .saturating_add(self.frame.as_ref().map_or(0, RawStackFrame::clone_allocation_size))
             .saturating_add(self.snippet_frame.as_ref().map_or(0, |frame| {
@@ -3750,7 +4671,8 @@ impl ExceptionRaise {
             traceback.push(*frame);
         }
 
-        MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        MontyException::with_traceback(self.exc.exc_type, self.exc.arg.map(String::from), traceback)
+            .with_data(self.exc.data)
         // drop-lint: ignore drop std::option::Option<value::Value> --
         // into_python_exception takes and releases the guest object before formatting metadata.
     }
@@ -3921,7 +4843,6 @@ impl RunError {
     /// Converts this runtime error to a `MontyException` for the public API.
     ///
     /// Internal errors are converted to `RuntimeError` exceptions with no traceback.
-    /// Converts this runtime error into a public `MontyException`.
     ///
     /// `source_for` is consulted per unique filename referenced by the
     /// traceback — see [`ExceptionRaise::into_metadata_exception`] for why
@@ -3935,6 +4856,16 @@ impl RunError {
     ) -> MontyException {
         match self {
             Self::Exc(mut exc) | Self::UncatchableExc(mut exc) => {
+                // Task.exception() can expose a cached failure before a later
+                // await delivers it. Its args may have changed in the meantime.
+                if let Some(Value::Ref(id)) = &exc.object
+                    && let HeapData::Exception(object) = heap.heap().get(*id)
+                {
+                    let message = object.message(heap.heap(), interns);
+                    if message != exc.exc.arg.as_deref() {
+                        exc.exc.arg = message.map(Box::from);
+                    }
+                }
                 exc.object.take().drop_with(heap);
                 exc.into_metadata_exception(interns, source_for)
             }
@@ -3952,6 +4883,7 @@ impl ExceptionRaise {
     pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
         Self {
             exc: self.exc.clone(),
+            from_sync_boundary: self.from_sync_boundary,
             object: self.object.as_ref().map(|v| v.clone_with_heap(heap)),
             frame: self.frame.clone(),
             snippet_frame: self.snippet_frame.clone(),
@@ -3980,13 +4912,11 @@ impl<C: ContainsHeap> DropWithContext<C> for ExceptionRaise {
 impl RunError {
     /// Give a catchable metadata error one identity before caching or replaying it.
     /// Terminal resource errors stay metadata-only and require no extra allocation.
-    pub(crate) fn materialize_object(&mut self, heap: &Heap) {
+    pub(crate) fn materialize_object(&mut self, vm: &mut VM<'_>) {
         if let Self::Exc(exc) = self
             && exc.object.is_none()
         {
-            exc.object = Some(Value::Ref(
-                heap.allocate(HeapData::Exception(Box::new(exc.exc.clone().into()))),
-            ));
+            exc.object = Some(vm.create_exception_value(exc));
         }
     }
     /// Clone metadata and acquire exactly one owner for each exception object.
@@ -4042,6 +4972,7 @@ fn import_error_without_caret(msg: String) -> RunError {
 fn without_caret(exc: SimpleException) -> RunError {
     RunError::Exc(ExceptionRaise {
         exc,
+        from_sync_boundary: false,
         object: None,
         frame: None,
         snippet_frame: None,
@@ -4066,5 +4997,109 @@ fn format_param_names(names: &[&str]) -> String {
             let rest: Vec<_> = names[..names.len() - 1].iter().map(|n| format!("'{n}'")).collect();
             format!("{}, and '{last}'", rest.join(", "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monty_types::{PrintWriter, ResourceTracker};
+
+    use super::*;
+    use crate::{
+        defer_drop,
+        heap::{Heap, HeapReader},
+        modules::copy::Memo,
+        run::{CompileOptions, Executor},
+        types::Class,
+        value::EitherStr,
+    };
+
+    #[test]
+    fn py_deep_copy_preserves_class_ref_and_refcounts() {
+        let mut executor = Executor::new("pass".to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
+        let mut heap = Heap::new(16);
+        let tracker = ResourceTracker::default();
+        let mut state = executor.execution_state();
+
+        HeapReader::with(
+            &mut heap,
+            &tracker,
+            &mut (&mut executor, &mut state),
+            |reader, (executor, state)| {
+                let vm = &mut VM::new(
+                    state,
+                    &mut executor.tables,
+                    &executor.program,
+                    reader,
+                    PrintWriter::Disabled,
+                );
+                let class = Class::new(EitherStr::new("CustomExc", vm.heap), Dict::new(), vm.heap);
+                let class_id = vm.heap.allocate(HeapData::Class(Box::new(class)));
+                let exc = PyException::from_parts(
+                    OwnedTypeRef::Class(class_id),
+                    ExcType::ValueError,
+                    ExceptionArgs::OneStr("boom".to_owned()),
+                );
+                let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
+                defer_drop!(exc_val, vm);
+
+                let mut memo = Memo::new(Value::None, vm).unwrap();
+                let copied = deep_copy(exc_val, &mut memo, vm).unwrap();
+                defer_drop!(copied, vm);
+                memo.drop_with(vm);
+
+                let copied_id = copied.ref_id().unwrap();
+                assert_ne!(copied_id, exc_val.ref_id().unwrap());
+                let HeapData::Exception(copied_exc) = vm.heap.get(copied_id) else {
+                    panic!("expected Exception");
+                };
+                assert_eq!(copied_exc.class(), OwnedTypeRef::Class(class_id));
+            },
+        );
+        state.clear_heap_values(&mut heap);
+    }
+
+    #[test]
+    fn getattr_and_call_attr_on_class_backed_exception() {
+        let mut executor = Executor::new("pass".to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
+        let mut heap = Heap::new(16);
+        let tracker = ResourceTracker::default();
+        let mut state = executor.execution_state();
+
+        HeapReader::with(
+            &mut heap,
+            &tracker,
+            &mut (&mut executor, &mut state),
+            |reader, (executor, state)| {
+                let vm = &mut VM::new(
+                    state,
+                    &mut executor.tables,
+                    &executor.program,
+                    reader,
+                    PrintWriter::Disabled,
+                );
+                let mut ns = Dict::new();
+                let key = Value::from_str("kind", vm.heap);
+                let val = Value::from_str("custom", vm.heap);
+                ns.set(key, val, vm).unwrap();
+                let class = Class::new(EitherStr::new("CustomExc", vm.heap), ns, vm.heap);
+                let class_id = vm.heap.allocate(HeapData::Class(Box::new(class)));
+                let exc = PyException::from_parts(
+                    OwnedTypeRef::Class(class_id),
+                    ExcType::ValueError,
+                    ExceptionArgs::OneStr("boom".to_owned()),
+                );
+                let exc_val = Value::Ref(vm.heap.allocate(HeapData::Exception(Box::new(exc))));
+                defer_drop!(exc_val, vm);
+
+                let attr_val = Value::from_str("kind", vm.heap);
+                defer_drop!(attr_val, vm);
+                let attr = PyStr::from_value(attr_val, vm).unwrap();
+                let got = exc_val.py_getattr(&attr, vm).unwrap().require_synchronous(vm).unwrap();
+                defer_drop!(got, vm);
+                assert_eq!(got.as_str(vm), Some("custom"));
+            },
+        );
+        state.clear_heap_values(&mut heap);
     }
 }

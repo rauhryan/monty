@@ -212,8 +212,9 @@ impl Snapshotter {
             }
             HeapReadOutput::Exception(exc) => {
                 let exc = exc.get(vm.heap);
-                self.copy_text(exc.arg().map_or(0, String::len), vm.heap.tracker())?;
-                MontyObject::exception(exc.exc_type(), exc.arg().cloned())
+                let arg = exc.message(vm.heap, vm.interns);
+                self.copy_text(arg.map_or(0, str::len), vm.heap.tracker())?;
+                MontyObject::exception(exc.exc_type(), arg.map(str::to_owned))
             }
             HeapReadOutput::Path(path) => {
                 let path = path.get(vm.heap).as_str();
@@ -346,10 +347,13 @@ fn check_large_text(len: usize, tracker: &ResourceTracker) -> RunResult<()> {
 /// is hit again at the next checkpoint. Prefer [`try_repr_string`] where the
 /// caller can propagate.
 pub(crate) fn repr_string(value: &Value, vm: &mut VM<'_>) -> String {
-    try_repr_string(value, vm).unwrap_or_else(|err| {
-        err.drop_with(vm);
-        format!("<unprintable {} object>", value.py_type_name(vm))
-    })
+    match try_repr_string(value, vm) {
+        Ok(s) => s,
+        Err(err) => {
+            err.drop_with(vm);
+            format!("<unprintable {} object>", value.py_type_name(vm))
+        }
+    }
 }
 
 /// `repr(value)` as a Rust string; a Python exception from `__repr__` gives
@@ -368,8 +372,7 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
         }
         Err(err) => Err(err),
     }
-    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
-    // Successful repr is guarded, catchable errors are released, and other errors are returned.
+    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- inner value/error consumed in every arm
 }
 
 /// `str(value)` as a Rust string.

@@ -21,7 +21,8 @@ For async context-manager limitations, see [asyncio.md](asyncio.md#async-def-awa
 
 ## Not supported
 
-- **`contextlib.ExitStack` and async helpers** remain unavailable; see [contextlib.md](contextlib.md).
+- `contextlib.ExitStack`, `AsyncExitStack` and `aclosing` are unavailable.
+    For async generators, use [`contextlib.asynccontextmanager`](contextlib.md).
 
 ## Behavioural divergences
 

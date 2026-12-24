@@ -4,7 +4,7 @@ use std::mem;
 use super::{CallResult, VM};
 use crate::{
     asyncio::{CallId, ExternalFuture, ExternalFutureState, TaskGroup, TaskGroupState, TaskId},
-    exception_private::{ExcType, ExcTypeExt, ExceptionObject, ExceptionRaise, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionRaise, PyException, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
     types::Tuple,
     value::Value,
@@ -392,7 +392,7 @@ impl VM<'_> {
             group.failure_pending && group.state == TaskGroupState::Active && group.interrupt.is_none()
         })?;
         let mut error = ExcType::cancelled_error("TaskGroup child failed");
-        error.materialize_object(self.heap);
+        error.materialize_object(self);
         if let RunError::Exc(error) = &error {
             let signal = error.object.as_ref().map(|v| v.clone_with_heap(self.heap));
             let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
@@ -469,7 +469,7 @@ impl VM<'_> {
                 if let Err(mut error) = self.exit_anyio_scope(owner, scope, exc) {
                     // Guest dunder misuse must remain a guest error, never a
                     // Rust panic; preserve it alongside actual child/body errors.
-                    error.materialize_object(self.heap);
+                    error.materialize_object(self);
                     let RunError::Exc(mut error) = error else {
                         unreachable!("scope protocol error")
                     };
@@ -495,28 +495,21 @@ impl VM<'_> {
                         let HeapData::Exception(error) = self.heap.get(*id) else {
                             unreachable!("exception object")
                         };
-                        error.simple.to_string()
+                        error.diagnostic(self).to_string()
                     })
                     .collect();
                 let exceptions = Tuple::allocate(errors.into_iter().collect(), self.heap);
-                let args = Tuple::allocate(smallvec::smallvec![exceptions], self.heap);
-                let simple = SimpleException::new_msg(
-                    ExcType::RuntimeError,
+                let aggregate = PyException::task_group(
+                    exceptions,
                     format!(
                         "unhandled errors in a TaskGroup (ExceptionGroup unsupported): {}",
                         summaries.join("; ")
                     ),
                 );
-                let mut raised = ExceptionRaise::from(simple.clone());
+                let mut raised = ExceptionRaise::from(aggregate.diagnostic(self));
                 // drop-lint: ignore drop std::option::Option<value::Value> --
                 // Converting SimpleException initializes the object slot to None.
-                raised.object = Some(Value::Ref(self.heap.allocate(HeapData::Exception(Box::new(
-                    ExceptionObject {
-                        simple,
-                        args: Some(args),
-                        chain: None,
-                    },
-                )))));
+                raised.object = Some(Value::allocate(aggregate, self.heap));
                 Err(RunError::Exc(raised))
             };
             drop(future);

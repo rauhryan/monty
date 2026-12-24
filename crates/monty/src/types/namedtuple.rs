@@ -927,11 +927,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
         Type::Type.into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Class objects compare by identity, resolved before reaching here.
-        Ok(None)
-    }
-
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Union::heap_or(self, other, vm)
     }
@@ -975,6 +970,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             Some(StaticStrings::UnderMake) => NativeMethod::descriptor(
                 Type::NamedTuple,
                 StaticStrings::UnderMake,
+                Some(self.clone_value(vm.heap)),
+                vm,
+            ),
+            Some(StaticStrings::DunderCall) => NativeMethod::descriptor(
+                Type::Type,
+                StaticStrings::DunderCall,
                 Some(self.clone_value(vm.heap)),
                 vm,
             ),

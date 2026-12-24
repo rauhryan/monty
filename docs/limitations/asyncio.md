@@ -31,6 +31,9 @@ The `asyncio` module exposes the following functions, types and constants.
 - `asyncio.FIRST_COMPLETED`, `asyncio.FIRST_EXCEPTION` and
     `asyncio.ALL_COMPLETED` — the `wait` completion constants.
 
+Monty also exposes [private child ownership operations](#private-child-ownership-operations)
+(`_scope`, `_spawn`, `_cancel` and `_drain`).
+
 Not implemented (raise `AttributeError`):
 
 `wait_for`, `shield`, `to_thread`,
@@ -144,7 +147,7 @@ Monty raises `RuntimeError` with a tuple of exception objects in `args[0]`.
 The tuple includes body and cleanup errors, with undelivered `gather` errors before child errors in creation order.
 Nested groups retain their nested `RuntimeError` tuples.
 The interruption used to wake the parent is excluded.
-The host receives type and message summaries for all retained errors, without the guest objects.
+The host receives each error's type and any [stored message](host-values.md#exception-values-and-uncaught-errors).
 Exception groups, `except*`, cancellation counters and special handling for `KeyboardInterrupt` and `SystemExit`
 are unavailable.
 

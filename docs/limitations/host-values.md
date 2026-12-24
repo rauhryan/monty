@@ -54,16 +54,21 @@ WebAssembly also limits export to 512 levels, counting the outermost container a
 Exceeding either limit fails export with `RecursionError` before publishing a partial result or host call.
 The wire format itself has no nesting limit.
 
-Exceptions constructed with non-string arguments, `StopIteration(...)` constructors,
-and generator completion exceptions cannot cross as graph payloads, even inside a container.
+## Exception values and uncaught errors
+
+An exception returned as a result or passed to a host function can have no arguments or one string argument.
+Reading `exc.args` leaves this rule unchanged.
+Monty rejects `StopIteration`, exceptions with multiple arguments and exceptions with a non-string argument,
+even inside a container.
 Export fails with `TypeError: cannot export exception with owned args to the host`.
 These export errors terminate the feed before a host call is published.
-Legacy message-only exceptions retain their existing representation. Guest snapshots
-preserve exception arguments, aliases and cycles.
+Guest snapshots preserve exception arguments, aliases and cycles.
 
-An uncaught runtime exception crosses as a diagnostic containing its type, available
-message metadata and traceback. Its guest identity and argument tuple do not cross;
-producing this diagnostic does not call guest `str` or `repr`.
+For an uncaught runtime exception, the host receives the exception type, traceback and an optional stored message.
+For example, `raise ValueError('bad')` includes the message `bad`.
+Both `raise ValueError(42)` and `raise ValueError('a', 'b')` report `ValueError` with no message.
+Monty never calls guest `str` or `repr` to produce this diagnostic.
+The exception object and its argument tuple stay in the sandbox.
 
 ## Host-function proxies
 
@@ -159,6 +164,12 @@ Field access, indexing, equality, `repr`, `_fields`, `_asdict()`, `_replace()` a
 - Fields starting with `_`, which `rename=True` produces, are kept, though a host namedtuple class cannot have them.
 - Each instance carries a `__dict__`, so it costs more memory than a `collections.namedtuple` instance, and field
     access goes through `__getattr__` rather than a C accessor, so it is slower.
+
+JavaScript hosts receive sandbox named tuples as `__tuple__`-marked arrays (positional access only, for backward
+compatibility). Going the other way, host-to-sandbox inputs accept `StatResult` or a `MontyNamedTupleInput` marker
+(`{ __monty_type__: 'NamedTuple', typeName, fieldNames, values }`) to construct a Python named tuple inside the sandbox.
+`typeName` and every entry in `fieldNames` must be non-empty strings, `fieldNames` must not contain duplicates, and
+`fieldNames` and `values` must have the same length.
 
 ## Message size
 

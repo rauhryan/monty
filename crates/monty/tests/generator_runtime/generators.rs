@@ -626,8 +626,15 @@ fn completion_identity_and_cycles() {
     );
     let output = checked_run(&source);
     assert_eq!(
-        output.counts["token"], 2,
-        "global and args tuple, never Closed generator"
+        output.counts["token"], 3,
+        "global, args tuple and independent .value attribute, never the closed generator"
+    );
+    let detached = checked_run(&format!(
+        "{source}\nsaved.value = None\nassert saved.args[0] is token\n"
+    ));
+    assert_eq!(
+        detached.counts["token"], 2,
+        "clearing .value releases exactly one owner"
     );
     let output = checked_run(
         r"
@@ -788,7 +795,7 @@ fn boundary_rejection_releases_graphs_and_arguments() {
             .unwrap();
         assert_eq!(
             repl.heap_entry_count(),
-            baseline - 4,
+            baseline - 3,
             "cycle, earlier pinned alias and every remaining argument released"
         );
     }
@@ -808,7 +815,8 @@ fn boundary_rejection_releases_graphs_and_arguments() {
     assert_eq!(error.message(), None);
     repl.feed_run("token = saved = None\n[]", vec![], PrintWriter::Stdout)
         .unwrap();
-    assert_eq!(repl.heap_entry_count(), baseline - 3);
+    // The exception owns the list inline until .args is read.
+    assert_eq!(repl.heap_entry_count(), baseline - 2);
 }
 
 /// Cached gather failures and swallowed/replaced errors keep exactly their
@@ -1212,7 +1220,8 @@ def f(x):
             PrintWriter::Stdout,
         )
         .unwrap();
-        assert_eq!(repl.heap_entry_count(), baseline - 4, "{expression}");
+        // The two lists and the exception are gone. No args tuple was needed.
+        assert_eq!(repl.heap_entry_count(), baseline - 3, "{expression}");
     }
     // Ordinary owning repr failures still use the established catchable fallback.
     let output = checked_run(
@@ -1258,14 +1267,14 @@ functools.partial(f, Bad())
     assert_eq!(
         result,
         MontyObject::repr_with_type(
-            "<functools.partial object, error on repr(): ValueError()>",
+            "<functools.partial object, error on repr(): ValueError('[]')>",
             "functools.partial"
         )
     );
     let baseline = repl.heap_entry_count();
     repl.feed_run("token = error = None\n[]", vec![], PrintWriter::Stdout)
         .unwrap();
-    assert_eq!(repl.heap_entry_count(), baseline - 3);
+    assert_eq!(repl.heap_entry_count(), baseline - 2);
 }
 
 /// Cyclic containers, rather than the exception wrapper, terminate exception

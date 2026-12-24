@@ -347,6 +347,7 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 
 - **The dump carries its own configuration.** `script_name` and type-check state come from the dump, not from the
     `checkout()` that restored it.
+    So do the [import prelude](limitations/modules.md#import-prelude)'s bindings, which are session globals.
     The worker caps each restored resource limit at the restoring `checkout()` limit; stricter dump limits remain in
     effect.
     The execution clock must match the snapshot; a mismatched load fails. Snapshots without a clock use wall time.
@@ -389,7 +390,8 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 - **Load only dumps this host produced.**
     Monty checks the header, size and some structural invariants, but these checks cannot make an untrusted dump safe.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
-    This pre-release fork writes and accepts only format 67.
+    This pre-release fork writes and accepts only format 68.
+    Format 67 stored exception arguments and chains in a different layout.
     Format 66 can contain cached AnyIO modules without the new helpers.
     Earlier fork snapshots and upstream snapshots cannot be loaded.
     Finish pending runs with the build that created them or start fresh sessions.

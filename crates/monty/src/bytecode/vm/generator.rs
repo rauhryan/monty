@@ -12,7 +12,7 @@ use super::{CallFrame, CallResult, CaughtException, SerializedFrame, VM};
 use crate::{
     args::ArgValues,
     builtins::{Builtins, BuiltinsFunctions},
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, PyException, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
@@ -206,10 +206,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
         }
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let name = vm
             .interns
@@ -265,7 +261,7 @@ impl VM<'_> {
 
     pub(super) fn close_generator(&mut self, generator: Value) -> RunResult<()> {
         let mut generator = DropGuard::new(generator, self);
-        let signal = ExcType::GeneratorExit.call(generator.ctx(), ArgValues::Empty)?;
+        let signal = Value::allocate(PyException::new(ExcType::GeneratorExit, None), generator.ctx().heap);
         let (generator, this) = generator.into_parts();
         this.activate_generator_route(generator, signal, None, true, false, GeneratorReturn::Close)
     }
@@ -385,7 +381,7 @@ impl VM<'_> {
                         let Some(HeapReadOutput::Exception(exception)) = input.read_heap(self) else {
                             unreachable!("normalized exception")
                         };
-                        let value = exception.stop_value(self);
+                        let value = exception.get(self.heap).stop_iteration_value(self);
                         drop(exception);
                         input.drop_with(self);
                         self.complete_delegation(value);
@@ -671,12 +667,7 @@ impl VM<'_> {
                 value.drop_with(self);
                 return Err(error.into());
             }
-            let args = if matches!(value, Value::None) {
-                ArgValues::Empty
-            } else {
-                ArgValues::One(value)
-            };
-            let object = ExcType::StopIteration.call(self, args)?;
+            let object = Value::allocate(PyException::stop_iteration(value, self), self.heap);
             let error = self.make_exception(&object, false);
             object.drop_with(self);
             Err(error)
@@ -726,7 +717,7 @@ impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
         let mut input = args.get_one_arg("throw", vm.heap)?;
         match &input {
             Value::Builtin(Builtins::Type(ty)) if let Some(exc) = ty.exc_type() => {
-                input = exc.call(vm, ArgValues::Empty)?;
+                input = Value::allocate(PyException::new(exc, None), vm.heap);
             }
             Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Exception(_)) => {}
             _ => {

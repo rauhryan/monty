@@ -29,10 +29,9 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
     `AttributeError: '_io.StringIO' object has no attribute 'x' and no __dict__ for setting new attributes`;
     CPython's instances have a `__dict__`.
 - **Missing methods:** `BytesIO.getbuffer()`, `readinto()`, `readinto1()`, `__getstate__()` and `__setstate__()`.
-    Monty has no `bytearray` or `memoryview` for the first three to use.
-    `copy.copy()` and `copy.deepcopy()` work without the last two.
-- **`BytesIO` takes only `bytes`.** The constructor, `write()` and `writelines()` reject `bytearray` and
-    `memoryview`, which Monty does not have.
+    `copy.copy()` and `copy.deepcopy()` work without the state methods.
+- **`BytesIO` buffer arguments.** The constructor, `write()` and `writelines()` accept only `bytes` and `bytearray`
+    as binary input. CPython also accepts other buffer objects, including `memoryview` and `array.array`.
 
 ## Streams as file arguments
 
@@ -51,6 +50,5 @@ A stream's `write()` returns the length written, so the visible result is the sa
 ## `BlockingIOError`
 
 - Nothing in Monty raises it, since there are no non-blocking streams.
-- Its constructor accepts at most one string, like every exception constructor (see
-    [exceptions.md](exceptions.md)), so `BlockingIOError(errno, strerror, characters_written)` and the
-    `characters_written` attribute are unavailable.
+- `BlockingIOError(errno, strerror, characters_written)` stores all three arguments in `exc.args`.
+    It does not set `errno`, `strerror` or `characters_written` (see [exceptions.md](exceptions.md)).

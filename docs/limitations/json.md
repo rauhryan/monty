@@ -11,8 +11,7 @@ keyword is rejected. Fallback encoding is available through `dumps(default=...)`
 
 ## `json.loads(s, **kwargs)`
 
-- Accepts `str` or `bytes` as input.
-    `bytes` are always decoded as UTF-8 (a leading BOM is skipped, as CPython's `utf-8-sig` does):
+- `json.loads()` accepts `str`, `bytes` and `bytearray`. Monty decodes binary input as UTF-8 and skips a leading UTF-8 BOM.
     CPython also detects UTF-16 and UTF-32 input, which Monty rejects with `json.JSONDecodeError`.
 - `parse_float`, `parse_int`, and `parse_constant` are the only keyword arguments accepted.
     The callbacks are called synchronously and cannot perform host I/O or call external functions (see [classes.md](classes.md)).
@@ -112,9 +111,10 @@ distinguishes what was expected at that point (`Expecting value`,
 `Expecting property name enclosed in double quotes`,
 `Expecting ':' delimiter`). Positions match; only the message text differs.
 
-Inside the sandbox the exception is message-only: the `msg`, `doc`, `pos`,
-`lineno` and `colno` attributes CPython sets are not available. When a
-sandbox `JSONDecodeError` surfaces to the host (e.g. via `pydantic_monty`),
-it is rebuilt as a real `json.JSONDecodeError` with all five attributes, except that `doc` is `''` for documents
-larger than 64 KiB. A `JSONDecodeError` raised manually inside the sandbox surfaces as a plain `ValueError` carrying
-its message.
+Inside the sandbox, parser errors store a single message in `exc.args`.
+Calling `JSONDecodeError` yourself stores all positional arguments in `exc.args`.
+Neither case provides CPython's `msg`, `doc`, `pos`, `lineno` or `colno` attributes.
+A Python host reconstructs an uncaught parser error as a `json.JSONDecodeError` with all five attributes.
+For documents larger than 64 KiB, `doc` is `''`.
+An uncaught `JSONDecodeError` raised manually in the sandbox gives the host a plain `ValueError` with any
+[stored message](host-values.md#exception-values-and-uncaught-errors).

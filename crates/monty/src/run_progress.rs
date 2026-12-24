@@ -27,6 +27,20 @@ use crate::{
     value::Value,
 };
 
+// Hosts hold a paused interpreter across `.await` on multi-threaded async
+// runtimes, for example while `ResolveFutures` waits on external calls, so the
+// run state must stay `Send`. A heap value holding an `Rc`, or a `RefCell`
+// behind an `Arc`, breaks this.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<crate::MontyRun>();
+    assert_send::<RunProgress>();
+    assert_send::<FunctionCall>();
+    assert_send::<OsCall>();
+    assert_send::<NameLookup>();
+    assert_send::<ResolveFutures>();
+};
+
 // ---------------------------------------------------------------------------
 // RunProgress enum
 // ---------------------------------------------------------------------------
@@ -528,8 +542,8 @@ fn resume_lookup(
     let value = match (answer, effect) {
         (LookupAnswer::Error(err), effect) => {
             effect.drop_with(vm);
-            let error = import_from_error(err, name, vm);
-            return vm.resume_with_exception(error);
+            let err = import_from_error(err, name, vm);
+            return vm.resume_with_exception(err);
         }
         (LookupAnswer::Value(value), Some(effect)) => effect.apply(Some(value), vm),
         (LookupAnswer::Undefined, Some(effect)) => effect.apply(None, vm),
@@ -554,8 +568,8 @@ fn resume_lookup(
             value
         }
         (LookupAnswer::Undefined, None) => {
-            let error = import_from_error(undefined_lookup_error(scope, name), name, vm);
-            return vm.resume_with_exception(error);
+            let err = import_from_error(undefined_lookup_error(scope, name), name, vm);
+            return vm.resume_with_exception(err);
         }
     };
     vm.push(value);

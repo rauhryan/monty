@@ -293,10 +293,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
         Type::StringIo.into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Streams hash by identity, as any object without `__eq__` does.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id(), vm.heap.hash_width)))

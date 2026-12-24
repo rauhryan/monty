@@ -1,6 +1,7 @@
 # Supplied `anyio` subset
 
-Monty supplies `anyio` and `anyio.lowlevel` on both native and Wasm workers.
+Native and Wasm workers supply `anyio.create_task_group`, `CancelScope`, `get_cancelled_exc_class`
+and `aclose_forcefully`, plus two [checkpoints](#checkpoints) in `anyio.lowlevel`.
 Imports under `anyio` never fall back to files from another installation.
 Use the supported [asyncio entry](asyncio.md#module-surface); `anyio.run` is absent.
 The type checker includes stubs for this subset.

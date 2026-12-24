@@ -289,7 +289,7 @@ impl VM<'_> {
         coro.get_mut(self.heap).state = CoroutineState::Completed;
         drop(coro);
         if let Err(error) = &mut result {
-            error.materialize_object(self.heap);
+            error.materialize_object(self);
         }
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
             unreachable!()

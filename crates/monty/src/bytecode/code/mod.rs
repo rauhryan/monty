@@ -68,6 +68,9 @@ pub struct Code {
     /// definitions store PEP 563 strings, and `exec()` here inherits the flag.
     #[serde(rename = "V", default, skip_serializing_if = "Not::not")]
     future_annotations: bool,
+    /// Class-body local slot zero holds the mapping supplied by the metaclass.
+    #[serde(rename = "M", default, skip_serializing_if = "Not::not")]
+    pub(crate) class_namespace: bool,
 }
 
 impl Code {
@@ -95,6 +98,7 @@ impl Code {
             exception_table,
             local_names,
             future_annotations: false,
+            class_namespace: false,
             native_cleanup: Vec::new(),
             native_cleanup_entries: Vec::new(),
             native_cancel_points: Vec::new(),
@@ -116,6 +120,13 @@ impl Code {
                 .contains(&ip)
                 .then_some(usize::from(depth))
         })
+    }
+
+    /// Marks a class body whose first local holds the namespace supplied by the metaclass.
+    #[must_use]
+    pub(crate) fn with_class_namespace(mut self) -> Self {
+        self.class_namespace = true;
+        self
     }
 
     /// Marks the code as compiled under `from __future__ import annotations`.
@@ -205,6 +216,7 @@ impl Clone for Code {
             native_cancel_points: self.native_cancel_points.clone(),
             native_matching: self.native_matching.clone(),
             future_annotations: self.future_annotations,
+            class_namespace: self.class_namespace,
         }
     }
 }

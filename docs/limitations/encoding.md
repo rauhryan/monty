@@ -48,19 +48,19 @@ everywhere, since the BOM's order wins.
 
 ## `UnicodeEncodeError` / `UnicodeDecodeError`
 
-**Inside the sandbox** both are message-only, like every other Monty
-exception; see [exceptions.md](exceptions.md).
-CPython's `encoding`/`object`/`start`/`end`/`reason` attributes are not
-exposed to sandboxed code, and the in-sandbox constructor accepts only a
-single message argument.
+**Inside the sandbox**, codec errors store a single message in `exc.args`.
+Calling either constructor yourself stores all positional arguments in `exc.args` without validating them.
+Neither case provides CPython's `encoding`, `object`, `start`, `end` or `reason` attributes
+(see [exceptions.md](exceptions.md)).
 
 **On the Python host**, `.exception()` on a codec error raised out of the sandbox returns a `UnicodeDecodeError`
 or `UnicodeEncodeError` with all five CPython attributes.
-The host instead sees a plain `ValueError` with the formatted message if:
+The host receives a plain `ValueError` with any [stored message](host-values.md#exception-values-and-uncaught-errors)
+in the following cases.
 
 - the failing object is larger than 64 KiB;
 - the exception was raised manually inside the sandbox, e.g. `raise UnicodeDecodeError('msg')`;
-- the exception was returned or passed to a host function as a value.
+- the exception was [exported as a value](host-values.md#exception-values-and-uncaught-errors).
 
 The JavaScript package does not reconstruct host-side exception instances,
 so this applies to `pydantic_monty` only.
