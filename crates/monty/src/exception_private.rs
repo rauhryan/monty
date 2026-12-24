@@ -3554,6 +3554,9 @@ impl<C: ContainsHeap> DropWithContext<C> for ExceptionArgs {
 }
 
 /// Heap-resident exception object (`BaseException` instance or subclass).
+// drop-lint: ignore drop exception_private::ExceptionArgs --
+// Serde moves the decoded arguments into PyException on success. A failed
+// decode discards the entire snapshot before its heap becomes live.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PyException {
     /// `Native(ty)` for built-in exceptions, `Class(id)` for user subclasses. Owned.
@@ -3796,23 +3799,13 @@ impl PyException {
         class_id.into_iter().chain(arg_id).chain(chain_ids).chain(attr_ids)
     }
 
-    /// A new reference to `StopIteration.value`: the stored value, else the message
-    /// of one built from text alone (raised by the host), else `None`.
+    /// Delegation reads the original `value` independently of later `args` assignments.
+    /// Exhaustion without a return value leaves the attribute unset.
     pub(crate) fn stop_iteration_value(&self, vm: &VM<'_>) -> Value {
-        if let Some(attrs) = &self.attrs
-            && let Some(val) = attrs.get_by_str("value", vm.heap, vm.interns)
-        {
-            return val.clone_with_heap(vm.heap);
-        }
-        match &self.args {
-            ExceptionArgs::OneValue(v) => v.clone_with_heap(vm.heap),
-            ExceptionArgs::OneStr(s) => Value::from_str(s.as_str(), vm.heap),
-            ExceptionArgs::Tuple(id) => match vm.heap.get(*id) {
-                HeapData::Tuple(t) => t.as_slice().first().map_or(Value::None, |v| v.clone_with_heap(vm.heap)),
-                _ => Value::None,
-            },
-            ExceptionArgs::Empty => Value::None,
-        }
+        self.attrs
+            .as_ref()
+            .and_then(|attrs| attrs.get_by_str("value", vm.heap, vm.interns))
+            .map_or(Value::None, |value| value.clone_with_heap(vm.heap))
     }
 
     /// The `StopIteration` a generator's `return value` raises: no arguments for

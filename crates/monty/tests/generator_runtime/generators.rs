@@ -1090,6 +1090,25 @@ except StopIteration as done:
     assert done is not injected
     assert done.value is token and done.args[0] is token
 assert next(g, 'done') == 'done'
+
+# A plain exhaustion has no stored value. Assigning args must not create one.
+try:
+    next(iter([]))
+except StopIteration as empty:
+    injected = empty
+injected.args = (token,)
+assert injected.value is None
+child = leaf()
+g = outer(child)
+assert next(g) is token
+assert next(child, 'done') == 'done'
+try:
+    g.throw(injected)
+    assert False, 'expected delegated completion'
+except StopIteration as done:
+    assert done is not injected
+    assert done.value is None and done.args == ()
+assert next(g, 'done') == 'done'
 g = child = injected = leaf = outer = None
 None
 ",

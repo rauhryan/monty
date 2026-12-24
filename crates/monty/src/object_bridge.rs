@@ -1394,8 +1394,6 @@ fn repr_node(value: &Value, vm: &mut VM<'_>) -> Result<MontyNode, ExportError> {
             MontyNode::Repr(format!("<{ty} object, error on repr(): {msg}>"))
         }
     })
-    // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
-    // The repr result is guarded, converted into a terminal error, or released after formatting.
 }
 
 /// Keep diagnostic type information separate from user-controlled display text.
