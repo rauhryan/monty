@@ -29,8 +29,8 @@ export interface MontyOptions {
   binaryPath?: string
   /**
    * Workers spawned up front by `create()`, kept as a floor on live workers
-   * by background refills while the pool is open (default 1). The wasm pool
-   * only prewarms: it replaces a departed worker only for a waiting checkout.
+   * by background refills while the pool is open (default 1). In the wasm
+   * pool this only sets the initial count. Use `preWarm` to keep idle workers ready.
    */
   minProcesses?: number
   /**

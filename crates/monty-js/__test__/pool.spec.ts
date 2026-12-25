@@ -8,11 +8,12 @@ import { t } from './assertions.js'
 import { skipIfWasm } from './env.js'
 import { WorkerTransport } from '../ts/worker/transport.js'
 import { MontyCrashedError as TransportCrashedError } from '../ts/errors.js'
-import { WorkerPool } from '../ts/worker/pool.js'
+import { WorkerPool, type PooledWorker } from '../ts/worker/pool.js'
+import { createWorkerPoolFromFactory } from '../ts/worker/poolOptions.js'
 import { WorkerChannel, type WorkerMessage } from '../ts/worker/channel.js'
 import type { Event as ComponentEvent } from '../ts/worker/component/monty.component.js'
 
-import { Monty, MontyCrashedError, MontyRuntimeError } from '@pydantic/monty'
+import { Monty, MontyConfigurationError, MontyCrashedError, MontyRuntimeError } from '@pydantic/monty'
 import { MountDir } from '@pydantic/monty/node'
 
 // =============================================================================
@@ -68,11 +69,17 @@ test('shutdown during Configure preserves the fatal diagnostic', async () => {
   t.is(error.exitStatus, 'exit code: 7')
 })
 
-test.each(['acquire', 'startup', 'configure'])('close cancels a checkout during %s', async (phase) => {
-  let start!: () => void
-  const started = new Promise<void>((resolve) => {
-    start = resolve
+/** Pauses a fake worker at a known lifecycle boundary. */
+function gate() {
+  let open!: () => void
+  const ready = new Promise<void>((resolve) => {
+    open = resolve
   })
+  return { ready, open }
+}
+
+test.each(['acquire', 'startup', 'configure'])('close cancels a checkout during %s', async (phase) => {
+  const started = gate()
   let terminations = 0
   let message: (reply: WorkerMessage) => void = () => {}
   const pool = await WorkerPool.create(
@@ -80,11 +87,11 @@ test.each(['acquire', 'startup', 'configure'])('close cancels a checkout during 
       WorkerChannel.create(
         {
           post: () => {
-            start()
+            started.open()
           },
           onMessage: (handler) => {
             message = handler
-            if (phase === 'startup') start()
+            if (phase === 'startup') started.open()
             else queueMicrotask(() => handler({ ready: true }))
           },
           onError: () => {},
@@ -98,13 +105,24 @@ test.each(['acquire', 'startup', 'configure'])('close cancels a checkout during 
     { minWorkers: phase === 'acquire' ? 1 : 0, maxWorkers: 1 },
   )
   const pending = t.throwsAsync(() => pool.checkout())
-  if (phase !== 'acquire') await started
+  if (phase !== 'acquire') await started.ready
   await pool.close()
   t.is((await pending).message, 'the pool is closed — create a new Monty pool')
   message({ ready: true })
   await pool.close()
   t.is(terminations, 1)
 })
+
+/** Handles Configure and Reset while tests control worker startup and retirement. */
+function poolWorker(terminate: PooledWorker['terminate'] = () => {}): PooledWorker {
+  return {
+    alive: true,
+    terminate,
+    async dispatch() {
+      return { status: 'continue', events: [{ tag: 'ok' }], feedExecutionMicros: 0n }
+    },
+  }
+}
 
 test.each([new Error('spawn failed'), 'spawn failed', undefined])(
   'factory failures stay consistent and wake queued checkouts: %s',
@@ -120,13 +138,7 @@ test.each([new Error('spawn failed'), 'spawn failed', undefined])(
     await using pool = await WorkerPool.create(
       async () => {
         if (++attempts <= 2) throw failure
-        return {
-          alive: true,
-          terminate() {},
-          async dispatch() {
-            return { status: 'continue', events: [{ tag: 'ok' }], feedExecutionMicros: 0n }
-          },
-        }
+        return poolWorker()
       },
       { minWorkers: 0, maxWorkers: 1, checkoutTimeoutMs: 1000 },
     )
@@ -144,6 +156,151 @@ test.each([new Error('spawn failed'), 'spawn failed', undefined])(
     t.is(attempts, 3)
   },
 )
+
+test('preWarm above maxProcesses rejects create', async () => {
+  const error = await t.throwsAsync(() => Monty.create({ preWarm: 3, maxProcesses: 2 }), {
+    instanceOf: MontyConfigurationError,
+  })
+  t.is(error.message, 'invalid pool size: pre_warm=3 max_processes=2')
+})
+
+test.each([-1, 0.5, NaN, Infinity])('WASM rejects invalid preWarm %s before starting workers', async (preWarm) => {
+  let starts = 0
+  await t.throwsAsync(
+    () =>
+      createWorkerPoolFromFactory(
+        async () => {
+          starts++
+          return poolWorker()
+        },
+        { preWarm, maxProcesses: 2 },
+        8,
+      ),
+    { instanceOf: TypeError, message: /preWarm/ },
+  )
+  t.is(starts, 0)
+})
+
+test.each([undefined, 0, 1, 2])('WASM keeps preWarm=%s workers ready without repeated spawns', async (preWarm) => {
+  let starts = 0
+  let terminations = 0
+  await using pool = await createWorkerPoolFromFactory(
+    async () => {
+      starts++
+      return poolWorker(() => void terminations++)
+    },
+    { minProcesses: 1, preWarm, maxProcesses: 4 },
+    4,
+  )
+  t.is(starts, Math.max(1, preWarm ?? 0))
+  for (let i = 0; i < 3; i++) {
+    await using session = await pool.checkout()
+    t.is(starts, 1 + (preWarm ?? 0))
+    t.truthy(session.workerId)
+  }
+  await pool.close()
+  t.is(terminations, starts)
+})
+
+test('WASM uses a warm replacement during recycling and counts the retiring worker against the cap', async () => {
+  const retiring = gate()
+  const reaped = gate()
+  let starts = 0
+  await using pool = await WorkerPool.create(
+    async () => {
+      if (++starts !== 1) return poolWorker()
+      return poolWorker(() => {
+        retiring.open()
+        return reaped.ready
+      })
+    },
+    { preWarm: 1, maxWorkers: 2, maxCheckoutsPerWorker: 1, checkoutTimeoutMs: 1000 },
+  )
+  const first = await pool.checkout()
+  t.is(starts, 2)
+  const closing = first.close()
+  await retiring.ready
+  try {
+    await using next = await pool.checkout()
+    t.not(next.workerId, first.workerId)
+    t.is(starts, 2)
+  } finally {
+    reaped.open()
+    await closing
+  }
+  t.is(starts, 3)
+})
+
+test.each(['ready', 'failed', 'dead'])('WASM serves a queued checkout when a refill is %s', async (outcome) => {
+  const refill = gate()
+  let starts = 0
+  await using pool = await WorkerPool.create(
+    async () => {
+      if (++starts !== 2) return poolWorker()
+      await refill.ready
+      if (outcome === 'failed') throw new Error('worker failed to start')
+      return { ...poolWorker(), alive: outcome === 'ready' }
+    },
+    { preWarm: 1, maxWorkers: 2, checkoutTimeoutMs: 1000 },
+  )
+  await using held = await pool.checkout()
+  const pending = pool.checkout()
+  const waiting = pool.checkout()
+  refill.open()
+  const next = await pending
+  t.not(next.workerId, held.workerId)
+  await next.close()
+  await using last = await waiting
+  t.is(last.workerId, next.workerId)
+  t.is(starts, outcome === 'ready' ? 2 : 3)
+})
+
+test('WASM retries a failed background refill on the next checkout', async () => {
+  let starts = 0
+  await using pool = await WorkerPool.create(
+    async () => {
+      if (++starts === 2) throw new Error('worker failed to start')
+      return poolWorker()
+    },
+    { preWarm: 1, maxWorkers: 2 },
+  )
+  const first = await pool.checkout()
+  await first.close()
+  t.is(starts, 2)
+  await using next = await pool.checkout()
+  t.is(next.workerId, first.workerId)
+  t.is(starts, 3)
+})
+
+test.each(['cancelled', 'late'])('WASM times out waiters and reaps a %s refill on close', async (outcome) => {
+  let starts = 0
+  let aborted = false
+  let terminations = 0
+  const pool = await WorkerPool.create(
+    async (signal) => {
+      if (++starts === 1) return poolWorker(() => void terminations++)
+      return new Promise<PooledWorker>((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted = true
+          if (outcome === 'late') resolve(poolWorker(() => void terminations++))
+          else reject(new Error('startup cancelled'))
+        })
+      })
+    },
+    { preWarm: 1, maxWorkers: 2, checkoutTimeoutMs: 0 },
+  )
+  const held = await pool.checkout()
+  const timeout = await t.throwsAsync(() => pool.checkout(), { instanceOf: DOMException })
+  t.is(timeout.name, 'TimeoutError')
+  const waiting = t.throwsAsync(() => pool.checkout(), { message: /pool is closed/ })
+  await pool.close()
+  await waiting
+  t.true(aborted)
+  t.is(starts, 2)
+  t.is(terminations, outcome === 'late' ? 1 : 0)
+  await held.close()
+  t.is(terminations, outcome === 'late' ? 2 : 1)
+})
 
 test.each([-1, 0.5, NaN, Infinity, 2 ** 32, 2 ** 32 + 1])(
   'rejects invalid recycle count %s',

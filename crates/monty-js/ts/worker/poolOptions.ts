@@ -30,8 +30,6 @@ export interface WasmPoolOptions extends MontyOptions {
   createWorker?: () => BrowserWorker
   /** Ignored by WASM, whose workers suspend at every host call. */
   streamAsyncCalls?: boolean
-  /** Ignored by WASM, which only prewarms `minProcesses`. */
-  preWarm?: number
 }
 
 /** Applies the same public pool options to both worker backends. */
@@ -49,6 +47,7 @@ export function createWorkerPoolFromFactory(
   return WorkerPool.create(factory, {
     minWorkers: options.minProcesses,
     maxWorkers: options.maxProcesses ?? concurrency,
+    preWarm: options.preWarm,
     maxCheckoutsPerWorker: options.maxCheckoutsPerWorker,
     checkoutTimeoutMs: seconds(options.checkoutTimeout, 'checkoutTimeout'),
     feedDurationLimitGraceMs:

@@ -1,5 +1,6 @@
 // An elastic pool of real workers sharing the native pool's checkout and shutdown contract.
 
+import { MontyConfigurationError, MontyCrashedError } from '../errors.js'
 import { resolveMaxCheckouts } from '../options.js'
 import { HostModules, MontySession } from '../session.js'
 import { deadlineTimer, timeoutOption, type DeadlineTimer } from './deadline.js'
@@ -23,6 +24,8 @@ export type WorkerFactory = (signal: AbortSignal) => Promise<PooledWorker>
 export interface WorkerPoolOptions extends DurationGraces {
   minWorkers?: number
   maxWorkers?: number
+  /** Idle workers to keep ready within the worker cap. */
+  preWarm?: number
   checkoutTimeoutMs?: number
   /** Omitted means the default; `null` never recycles. */
   maxCheckoutsPerWorker?: number | null
@@ -52,6 +55,8 @@ export class WorkerPool {
   /** Claimed by a checkout but not yet exposed as a session. */
   private readonly configuring = new Set<WorkerSlot>()
   private readonly spawning = new Map<AbortController, Promise<WorkerSlot>>()
+  /** In-flight spawns for the idle target, excluding workers claimed by checkouts. */
+  private refilling = 0
   private total = 0
   private nextId = 1
   private closed = false
@@ -60,26 +65,28 @@ export class WorkerPool {
   private constructor(
     private readonly factory: WorkerFactory,
     private readonly maxWorkers: number,
+    private readonly preWarm: number,
     /** Resolved recycle count; `undefined` never recycles. */
     private readonly maxCheckouts: number | undefined,
     private readonly options: WorkerPoolOptions,
   ) {}
 
-  /** Creates the pool and prewarms its minimum number of workers. */
+  /** Starts the larger of the initial count and the idle target. */
   static async create(factory: WorkerFactory, options: WorkerPoolOptions = {}): Promise<WorkerPool> {
     const max = integerOption(options.maxWorkers ?? 4, 'maxProcesses', 1)
     const min = integerOption(options.minWorkers ?? 1, 'minProcesses', 0)
     if (min > max) throw new TypeError('minProcesses cannot exceed maxProcesses')
+    const preWarm = integerOption(options.preWarm ?? 0, 'preWarm', 0)
+    if (preWarm > max) {
+      throw new MontyConfigurationError(`invalid pool size: pre_warm=${preWarm} max_processes=${max}`)
+    }
     const maxCheckoutsPerWorker = resolveMaxCheckouts(options.maxCheckoutsPerWorker)
     timeoutOption(options.checkoutTimeoutMs, 'checkoutTimeout')
     timeoutOption(options.feedDurationLimitGraceMs ?? undefined, 'feedDurationLimitGrace')
     timeoutOption(options.turnDurationLimitGraceMs ?? undefined, 'turnDurationLimitGrace')
-    const pool = new WorkerPool(factory, max, maxCheckoutsPerWorker, options)
+    const pool = new WorkerPool(factory, max, preWarm, maxCheckoutsPerWorker, options)
     // Wait for every spawn before handling failure, so no late worker escapes cleanup.
-    const warm = await Promise.allSettled(Array.from({ length: min }, () => pool.spawn()))
-    for (const result of warm) {
-      if (result.status === 'fulfilled') pool.idle.push(result.value)
-    }
+    const warm = await Promise.allSettled(Array.from({ length: Math.max(min, preWarm) }, () => pool.spawn('idle')))
     const failure = warm.find((result) => result.status === 'rejected')
     if (failure) {
       await pool.close()
@@ -98,6 +105,7 @@ export class WorkerPool {
       await this.discard(slot)
       throw closedError()
     }
+    this.replenish()
     let transport: WorkerTransport
     try {
       transport = await WorkerTransport.configure(slot.worker.dispatch, configuration, this.options, slot.id)
@@ -152,16 +160,10 @@ export class WorkerPool {
     }
     if (this.closed) throw closedError()
     if (this.total < this.maxWorkers)
-      return this.spawn().then(
-        (slot) => {
-          this.configuring.add(slot)
-          return slot
-        },
-        (error) => {
-          this.pump()
-          throw error
-        },
-      )
+      return this.spawn('checkout').catch((error) => {
+        this.pump()
+        throw error
+      })
     return new Promise<WorkerSlot>((resolve, reject) => {
       const waiter: Waiter = { resolve, reject, timer: null }
       if (this.options.checkoutTimeoutMs !== undefined) {
@@ -182,14 +184,19 @@ export class WorkerPool {
     if (this.closed || !reusable || !slot.worker.alive || recycle) {
       await this.discard(slot)
     } else {
-      const waiter = this.waiters.shift()
-      if (waiter) {
-        waiter.timer?.cancel()
-        this.configuring.add(slot)
-        waiter.resolve(slot)
-      } else {
-        this.idle.push(slot)
-      }
+      this.offer(slot)
+    }
+  }
+
+  /** Gives a released or newly warmed worker to the oldest waiter before parking it. */
+  private offer(slot: WorkerSlot): void {
+    const waiter = this.waiters.shift()
+    if (waiter) {
+      waiter.timer?.cancel()
+      this.configuring.add(slot)
+      waiter.resolve(slot)
+    } else {
+      this.idle.push(slot)
     }
   }
 
@@ -203,6 +210,7 @@ export class WorkerPool {
         this.total--
         this.retiring.delete(retiring)
         this.pump()
+        this.replenish()
       })
     slot.retirement = retiring
     this.retiring.add(retiring)
@@ -214,37 +222,49 @@ export class WorkerPool {
     while (!this.closed && this.waiters.length > 0 && this.total < this.maxWorkers) {
       const waiter = this.waiters.shift()!
       waiter.timer?.cancel()
-      this.spawn().then(
-        (slot) => {
-          this.configuring.add(slot)
-          waiter.resolve(slot)
-        },
-        (error) => {
-          waiter.reject(error)
-          this.pump()
-        },
-      )
+      this.spawn('checkout').then(waiter.resolve, (error) => {
+        waiter.reject(error)
+        this.pump()
+      })
+    }
+  }
+
+  /** Refill in the background, retrying a failed refill only on later demand or retirement. */
+  private replenish(): void {
+    while (!this.closed && this.total < this.maxWorkers && this.idle.length + this.refilling < this.preWarm) {
+      // A checkout may have queued while this spawn held the last slot.
+      this.spawn('idle').catch(() => this.pump())
     }
   }
 
   /** Reserves capacity while the worker initializes, rolling back on failure. */
-  private spawn(): Promise<WorkerSlot> {
+  private spawn(target: 'idle' | 'checkout'): Promise<WorkerSlot> {
     this.total++
+    if (target === 'idle') this.refilling++
     const controller = new AbortController()
     const spawning = Promise.resolve()
       .then(async () => {
         let worker: PooledWorker
         try {
           worker = await this.factory(controller.signal)
+          if (!worker.alive) {
+            await worker.terminate()
+            throw new MontyCrashedError('worker exited during initialization')
+          }
         } catch (error) {
           this.total--
           throw this.closed ? closedError() : error instanceof Error ? error : new Error(String(error))
+        } finally {
+          if (target === 'idle') this.refilling--
         }
         const slot = { worker, id: this.nextId++, checkouts: 0 }
         if (this.closed) {
           await this.discard(slot)
           throw closedError()
         }
+        // Publish before removing the spawn from close()'s cancellation set.
+        if (target === 'idle') this.offer(slot)
+        else this.configuring.add(slot)
         return slot
       })
       .finally(() => this.spawning.delete(controller))
