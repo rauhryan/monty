@@ -9,7 +9,7 @@ import { skipIfWasm } from './env.js'
 import { WorkerTransport } from '../ts/worker/transport.js'
 import { MontyCrashedError as TransportCrashedError } from '../ts/errors.js'
 import { WorkerPool, type PooledWorker } from '../ts/worker/pool.js'
-import { createWorkerPoolFromFactory } from '../ts/worker/poolOptions.js'
+import { createWorkerPoolFromFactory, workerChannelOptions } from '../ts/worker/poolOptions.js'
 import { WorkerChannel, type WorkerMessage } from '../ts/worker/channel.js'
 import type { Event as ComponentEvent } from '../ts/worker/component/monty.component.js'
 
@@ -77,6 +77,62 @@ function gate() {
   })
   return { ready, open }
 }
+
+test.each([0, 1])('WASM preWarm=%s primes dispatch during startup without taking a checkout', async (preWarm) => {
+  const requests: string[] = []
+  let reply!: (message: WorkerMessage) => void
+  const channel = await WorkerChannel.create(
+    {
+      post({ id, request }) {
+        requests.push(request.tag)
+        // Initialization has its own deadline, even with a zero per-request timeout.
+        setTimeout(() => reply({ id, status: 'continue', events: [{ tag: 'ok' }], feedExecutionMicros: 0n }), 5)
+      },
+      onMessage(handler) {
+        reply = handler
+        queueMicrotask(() => handler({ ready: true }))
+      },
+      onError() {},
+      terminate() {},
+    },
+    workerChannelOptions({ preWarm, requestTimeout: 0 }),
+  )
+  t.deepEqual(requests, preWarm ? ['reset'] : [])
+  await channel.terminate()
+})
+
+test.each(['refused', 'cancelled'])('WASM reaps a worker when the startup reset is %s', async (outcome) => {
+  const controller = new AbortController()
+  let terminations = 0
+  let reply!: (message: WorkerMessage) => void
+  const pending = WorkerChannel.create(
+    {
+      post({ id }) {
+        if (outcome === 'cancelled') controller.abort()
+        else
+          reply({
+            id,
+            status: 'shutdown',
+            events: [{ tag: 'fatal-error', val: 'reset failed' }],
+            feedExecutionMicros: 0n,
+          })
+      },
+      onMessage(handler) {
+        reply = handler
+        queueMicrotask(() => handler({ ready: true }))
+      },
+      onError() {},
+      terminate() {
+        terminations++
+      },
+    },
+    workerChannelOptions({ preWarm: 1 }),
+    controller.signal,
+  )
+  const error = await t.throwsAsync(() => pending, { instanceOf: TransportCrashedError })
+  t.is(error.message, outcome === 'cancelled' ? 'worker initialization cancelled' : 'reset failed')
+  t.is(terminations, 1)
+})
 
 test.each(['acquire', 'startup', 'configure'])('close cancels a checkout during %s', async (phase) => {
   const started = gate()
@@ -156,6 +212,23 @@ test.each([new Error('spawn failed'), 'spawn failed', undefined])(
     t.is(attempts, 3)
   },
 )
+
+test('a prewarmed worker serves its full checkout lifetime before replacement', async () => {
+  await using pool = await Monty.create({
+    preWarm: 1,
+    maxProcesses: 1,
+    maxCheckoutsPerWorker: 2,
+    cacheTypeChecks: true,
+  })
+  const ids = []
+  for (const value of [1, 2, 3]) {
+    await using session = await pool.checkout({ typeCheck: true, typeCheckStubs: 'value: int' })
+    t.is(await session.feedRun('value + 1', { inputs: { value } }), value + 1)
+    ids.push(session.workerId)
+  }
+  t.is(ids[0], ids[1])
+  t.not(ids[1], ids[2])
+})
 
 test('preWarm above maxProcesses rejects create', async () => {
   const error = await t.throwsAsync(() => Monty.create({ preWarm: 3, maxProcesses: 2 }), {

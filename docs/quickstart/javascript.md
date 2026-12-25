@@ -573,6 +573,8 @@ Differences from the native path:
 - **`minProcesses` sets the initial count.** Wasm starts the larger of `minProcesses` and `preWarm` workers.
     During use it replenishes the idle `preWarm` target in the background, subject to `maxProcesses`.
     Four busy workers and one spare need `maxProcesses: 5` and `preWarm: 1`.
+    When `preWarm` is positive, each worker processes a reset before it becomes ready.
+    This initializes the request path without running Python or consuming a checkout.
     Each spare holds its own Wasm instance. The default of zero avoids this extra memory.
 - **`binaryPath` is ignored.** The bundled WASM asset is used instead.
 - **OS diagnostics are backend-specific.** Browser crashes have no OS exit status.

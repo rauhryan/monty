@@ -31,6 +31,7 @@ export interface WorkerLike {
 /** Startup configuration and the host's independent per-turn deadline. */
 export interface WorkerChannelOptions {
   cacheTypeChecks?: boolean
+  warmDispatch?: boolean
   requestTimeoutMs?: number
 }
 
@@ -65,6 +66,21 @@ export class WorkerChannel implements PooledWorker {
     const timer = deadlineTimer(30_000, () => void channel.kill('monty worker initialization timed out', true))
     try {
       await channel.ready
+      if (options.warmDispatch) {
+        // Instantiation alone leaves the first call through the component bindings cold.
+        // Reset runs no guest code and uses the startup deadline, outside any checkout.
+        const { status, events } = await channel.send({ tag: 'reset' }, Infinity)
+        if (status !== 'continue' || events.length !== 1 || events[0].tag !== 'ok') {
+          const last = events.at(-1)
+          await channel.terminate()
+          throw new MontyCrashedError(
+            last?.tag === 'fatal-error' ? last.val : 'worker initialization failed during reset',
+            {
+              exitStatus: channel.failure?.exitStatus,
+            },
+          )
+        }
+      }
       return channel
     } finally {
       timer.cancel()
@@ -97,11 +113,14 @@ export class WorkerChannel implements PooledWorker {
   }
 
   /** Posts one turn and resolves with its reply, or rejects on death/timeout. */
-  dispatch: Dispatcher = (request, backstopMs) => {
+  dispatch: Dispatcher = (request, backstopMs) =>
+    this.send(request, Math.min(this.options.requestTimeoutMs ?? Infinity, backstopMs ?? Infinity))
+
+  /** Correlates a startup or session request with its reply and optional deadline. */
+  private send(request: ComponentRequest, timeoutMs: number): Promise<DispatchResult> {
     if (!this.live) return Promise.reject(this.failure ?? new MontyCrashedError('worker is dead'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      const timeoutMs = Math.min(this.options.requestTimeoutMs ?? Infinity, backstopMs ?? Infinity)
       const timer = Number.isFinite(timeoutMs)
         ? deadlineTimer(
             timeoutMs,

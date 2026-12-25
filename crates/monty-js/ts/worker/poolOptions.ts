@@ -67,6 +67,7 @@ export function workerChannelOptions(options: WasmPoolOptions): WorkerChannelOpt
   return {
     requestTimeoutMs: seconds(options.requestTimeout, 'requestTimeout'),
     cacheTypeChecks: resolveCacheTypeChecks(options.cacheTypeChecks),
+    warmDispatch: (options.preWarm ?? 0) > 0,
   }
 }
 
