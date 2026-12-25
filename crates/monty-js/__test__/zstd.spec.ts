@@ -51,6 +51,18 @@ test('decompression accepts the exact limit and rejects larger output or invalid
   expect(() => decompressSnapshot(frame.subarray(0, -1), bytes.length)).toThrow()
 })
 
+test('decompression requires one complete frame including its optional checksum', () => {
+  const bytes = Buffer.of(1, 2, 3)
+  const frame = zstdCompressSync(bytes, { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
+  expect(bytes.equals(decompressSnapshot(frame, bytes.length))).toBe(true)
+  for (let length = 0; length < frame.length; length++) {
+    expect(() => decompressSnapshot(frame.subarray(0, length), bytes.length)).toThrow()
+  }
+  for (const suffix of [Buffer.of(42), compressSnapshot(Buffer.alloc(0)), frame]) {
+    expect(() => decompressSnapshot(Buffer.concat([frame, suffix]), 1024)).toThrow()
+  }
+})
+
 test('an idle session restores from compressed storage', async () => {
   let dump: Uint8Array
   {

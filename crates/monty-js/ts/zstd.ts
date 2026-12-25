@@ -19,8 +19,8 @@ export function decompressSnapshot(bytes: Uint8Array, maxOutputLength: number): 
   return dump
 }
 
-// Node 22 can return partial output for a truncated frame. Check the size written by
-// one-shot compressors (RFC 8878 §3.1.1.1) without using it as the allocation limit.
+// Some Node versions accept incomplete frames or ignore trailing bytes. Check the
+// frame boundaries and declared size (RFC 8878 §3.1.1) without allocating from it.
 function frameContentSize(bytes: Uint8Array): number {
   const frame = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (frame.length < 5 || frame.readUInt32LE(0) !== 0xfd2fb528) throw new Error('expected a Zstandard frame')
@@ -32,8 +32,20 @@ function frameContentSize(bytes: Uint8Array): number {
 
   const dictionaryIdBytes = [0, 1, 2, 4][descriptor & 3]
   const offset = 5 + (singleSegment ? 0 : 1) + dictionaryIdBytes
-  // Even an empty frame has a three-byte block header after its content size.
-  if (frame.length < offset + sizeBytes + 3) throw new Error('truncated Zstandard frame')
+  // Walk the three-byte block headers. A run-length block stores one byte
+  // regardless of its regenerated size. Leave decoding and checksum validation to zlib.
+  let end = offset + sizeBytes
+  while (true) {
+    if (end + 3 > frame.length) throw new Error('truncated Zstandard frame')
+    const header = frame.readUIntLE(end, 3)
+    const type = (header >>> 1) & 3
+    if (type === 3) throw new Error('reserved Zstandard block type')
+    end += 3 + (type === 1 ? 1 : header >>> 3)
+    if (header & 1) break
+  }
+  if (descriptor & 4) end += 4 // Optional content checksum.
+  if (end !== frame.length) throw new Error('expected exactly one complete Zstandard frame')
+
   if (sizeBytes === 8) return Number(frame.readBigUInt64LE(offset))
   return frame.readUIntLE(offset, sizeBytes) + (sizeBytes === 2 ? 256 : 0)
 }
