@@ -18,7 +18,7 @@ const entryPath = join(dirname(fileURLToPath(import.meta.url)), 'nodeWorkerEntry
 /** Spawns worker threads that instantiate and serve `modules`. */
 export function nodeWorkerFactory(modules: ComponentModules, options: WorkerChannelOptions = {}): WorkerFactory {
   return (signal) => {
-    const worker = new Worker(entryPath, { workerData: { modules } })
+    const worker = new Worker(entryPath, { workerData: { modules, cacheTypeChecks: options.cacheTypeChecks } })
     const like: WorkerLike = {
       post: (message) => worker.postMessage(message),
       onMessage: (handler) => worker.on('message', handler),

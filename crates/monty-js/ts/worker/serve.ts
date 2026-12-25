@@ -1,14 +1,14 @@
 import type { WorkerMessage, DispatchRequest } from './channel.js'
-import { type ComponentModules, instantiateWorker } from './host.js'
+import { type WorkerInit, instantiateWorker } from './host.js'
 
 /** Initializes one component, acknowledges readiness, then serves turns until termination. */
 export async function serveDispatch(
-  modules: ComponentModules,
+  init: WorkerInit,
   post: (reply: WorkerMessage) => void,
   subscribe: (handler: (request: DispatchRequest) => void) => void,
 ): Promise<void> {
   try {
-    const dispatch = await instantiateWorker(modules)
+    const dispatch = await instantiateWorker(init)
     subscribe(({ id, request }) => post({ id, ...dispatch(request) }))
     post({ ready: true })
   } catch (error) {

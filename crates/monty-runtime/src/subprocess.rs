@@ -38,18 +38,18 @@ const WORKER_STACK_SIZE: usize = 16 * 1024 * 1024;
 /// the panic hook, so it exits with 101 like an unwound main thread.
 ///
 /// `prewarm_type_checker` selects [`Worker::with_prewarmed_type_checker`].
-pub(crate) fn run(prewarm_type_checker: bool) -> ExitCode {
+pub(crate) fn run(prewarm_type_checker: bool, cache_type_checks: bool) -> ExitCode {
     thread::Builder::new()
         .name("monty-worker".to_owned())
         .stack_size(WORKER_STACK_SIZE)
-        .spawn(move || serve(prewarm_type_checker))
+        .spawn(move || serve(prewarm_type_checker, cache_type_checks))
         .expect("failed to spawn the worker thread")
         .join()
         .unwrap_or(ExitCode::from(101))
 }
 
 /// The worker loop: one request in, its events out, until EOF, `Shutdown` or a fatal error.
-fn serve(prewarm_type_checker: bool) -> ExitCode {
+fn serve(prewarm_type_checker: bool, cache_type_checks: bool) -> ExitCode {
     install_panic_hook();
     let mut reader = FrameReader::new(io::stdin().lock());
     let mut worker = if prewarm_type_checker {
@@ -57,6 +57,9 @@ fn serve(prewarm_type_checker: bool) -> ExitCode {
     } else {
         Worker::default()
     };
+    if cache_type_checks {
+        worker.enable_type_check_cache();
+    }
     let mut sink = StdoutSink;
     // set the memory baseline on the pristine worker: a session's first request
     // is decoded before its ceiling is armed, and must not count as overhead

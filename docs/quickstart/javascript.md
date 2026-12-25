@@ -401,7 +401,8 @@ import { Monty } from '@pydantic/monty'
 await using pool = await Monty.create({
   binaryPath: undefined, // explicit path to the `monty` worker binary
   minProcesses: 1, // workers spawned up front, and replaced in the background as they leave
-  preWarm: 0, // idle workers kept ready; they share maxProcesses with checked-out ones
+  preWarm: 0, // idle workers kept ready within maxProcesses
+  cacheTypeChecks: false, // reuse a successful first check on the same worker
   maxProcesses: 8, // cap on live workers; defaults to the CPU count
   checkoutTimeout: 5, // seconds to wait for a free worker
   requestTimeout: 30, // hard per-turn deadline; kills the worker
@@ -410,6 +411,10 @@ await using pool = await Monty.create({
   maxCheckoutsPerWorker: 100, // recycle a worker after N sessions
 })
 ```
+
+For repeated programs, `cacheTypeChecks: true` lets each local worker reuse its last successful
+[first-feed type check](../type-checking.md#reusing-a-successful-check).
+Keep it off when the timing of another caller's check must stay private.
 
 Closing a pool rejects pending/new checkouts and reaps idle workers; checked-out sessions remain usable until closed.
 `session.workerId` identifies the worker within its pool, including during turns and after the session closes.

@@ -16,6 +16,8 @@
 //! the host transport surfaces that; it only ensures every *graceful* turn ends
 //! with exactly one turn-ending event.
 
+mod check_cache;
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -39,6 +41,7 @@ use monty_types::{
     measure_into_baseline, release_from_baseline,
 };
 
+use self::check_cache::{CheckCache, CheckKey};
 use super::{
     BudgetVec, DEFAULT_PRINT_FLUSH_INTERVAL, FrameError, FrameReader, MAX_FRAME_LEN, ProtoConvertError,
     WireFunctionCall, check_protocol_version, exceeds_max_frame_len, ext_result_from_proto, future_results_from_proto,
@@ -253,6 +256,8 @@ pub struct Worker {
     /// The session's checker: taken from `warm_checker` or built by the first
     /// type-checked feed, and always dropped on reset.
     type_checker: Option<TypeChecker>,
+    /// Optional positive result shared across fresh sessions in this worker only.
+    check_cache: Option<CheckCache>,
     /// Built by [`Self::warm_up`] between sessions. No session writes to it until
     /// it is moved into `type_checker`, so it can outlive sessions that never type-check.
     warm_checker: Option<TypeChecker>,
@@ -292,6 +297,7 @@ impl Default for Worker {
             state: SessionState::Configured(None),
             script_name: String::new(),
             type_checker: None,
+            check_cache: None,
             warm_checker: None,
             warm_checker_cost: 0,
             prewarm_type_checker: false,
@@ -321,6 +327,14 @@ impl Worker {
             prewarm_type_checker: true,
             ..Self::default()
         }
+    }
+
+    /// Enables reuse of the last successful first-feed type check across fresh sessions.
+    ///
+    /// Only enable this at startup for callers who may know that an identical program
+    /// and declarations were checked before. A cache hit is observable through timing.
+    pub fn enable_type_check_cache(&mut self) {
+        self.check_cache = Some(CheckCache::default());
     }
 
     /// Builds the warm type checker when this worker has one enabled, none is built and no session is running.
@@ -759,6 +773,10 @@ impl Worker {
 
     /// Checks source nesting and requests missing host stubs before starting a feed.
     fn handle_repl_feed(&mut self, feed: pb::Feed, sink: &mut dyn EventSink) -> pb::WorkerEvent {
+        if let Some(cache) = &mut self.check_cache {
+            // A loaded or previously fed REPL must always check its own history.
+            cache.first_feed = matches!(self.state, SessionState::Configured(Some(_)));
+        }
         if let Err(event) = self.ensure_repl() {
             return *event;
         }
@@ -1533,16 +1551,29 @@ impl Worker {
             module_stubs: &self.module_stubs,
             prelude: &state.committed_imports,
         };
+        let source = SourceFile::new(code, &self.script_name);
+        // Import discovery and nesting checks already ran. A hit replaces only ty:
+        // the feed still retains files, executes and commits or discards the snippet.
+        let mut candidate = None;
+        if let Some(cache) = &mut self.check_cache
+            && cache.first_feed
+        {
+            let key = CheckKey::new(&source, &context, &state.pending_module_files, state.config);
+            if cache.success.as_ref() == Some(&key) {
+                return None;
+            }
+            candidate = Some((cache, key));
+        }
         let type_checker = self
             .type_checker
             .get_or_insert_with(|| self.warm_checker.take().unwrap_or_default());
-        match type_checker.run_with_imports(
-            &SourceFile::new(code, &self.script_name),
-            &context,
-            &state.pending_module_files,
-            state.config,
-        ) {
-            Ok(None) => None,
+        match type_checker.run_with_imports(&source, &context, &state.pending_module_files, state.config) {
+            Ok(None) => {
+                if let Some((cache, key)) = candidate {
+                    cache.success = Some(key);
+                }
+                None
+            }
             Ok(Some(diagnostics)) => Some(event(pb::worker_event::Kind::TypingError(pb::TypingError {
                 diagnostics: diagnostics.to_string(),
             }))),

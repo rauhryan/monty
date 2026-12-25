@@ -29,11 +29,20 @@ fn consumed_warm_checker_keeps_residue_out_of_the_baseline() {
     // the order `monty subprocess` uses: warm up, then arm after every request
     worker.warm_up().unwrap();
     arm(&worker);
+    check_residue(&mut worker);
+    // With caching, the second feed leaves the prewarmed checker untouched.
+    // The following miss must still release the correct baseline on reset.
+    worker.enable_type_check_cache();
+    check_residue(&mut worker);
+}
+
+/// Run a repeated program followed by a different one, each in a fresh checkout.
+fn check_residue(worker: &mut Worker) {
     let mut residue = Vec::new();
-    for _ in 0..3 {
+    for code in ["x: int = 1", "x: int = 1", "x: int = 2"] {
         let before = BASELINE_MEMORY.load(Ordering::Relaxed);
         request(
-            &mut worker,
+            worker,
             pb::client_request::Kind::Configure(pb::Configure {
                 script_name: "main.py".to_owned(),
                 type_check: true,
@@ -43,16 +52,16 @@ fn consumed_warm_checker_keeps_residue_out_of_the_baseline() {
             }),
         );
         let fed = request(
-            &mut worker,
+            worker,
             pb::client_request::Kind::Feed(pb::Feed {
-                code: "x: int = 1".to_owned(),
+                code: code.to_owned(),
                 cwd: "/".to_owned(),
                 ..Default::default()
             }),
         );
         assert!(matches!(fed, pb::worker_event::Kind::Complete(_)), "{fed:?}");
         residue.push(vec![1u8; RESIDUE]);
-        request(&mut worker, pb::client_request::Kind::Reset(pb::Reset {}));
+        request(worker, pb::client_request::Kind::Reset(pb::Reset {}));
         worker.warm_up().unwrap();
 
         let after = BASELINE_MEMORY.load(Ordering::Relaxed);

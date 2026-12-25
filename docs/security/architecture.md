@@ -416,6 +416,10 @@ Both support hard termination and replacement after WASM traps; environments wit
 These are not subprocesses: JS-engine crashes or process-wide OOM can still affect the host.
 Browser worker failures have no OS exit status; Node can report the thread's exit code.
 
+The optional [type-check cache](../type-checking.md#reusing-a-successful-check) keeps one fingerprint
+across checkouts. A caller may infer from response time that the worker previously checked the same source
+and declarations. Leave caching disabled or use separate pools across trust boundaries.
+
 When a worker dies, the pool observes the death, discards the worker, spawns a replacement, and the call raises
 [`MontyCrashedError`][pydantic_monty.MontyCrashedError] ([`PoolError::Crashed`](../api/rust/monty-pool.md#poolerror) in Rust).
 The session is lost.

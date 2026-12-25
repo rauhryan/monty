@@ -16,6 +16,7 @@ import {
   type TypeCheckFormat,
   encodeAssertMessageAnnotations,
   encodeOsPolicy,
+  resolveCacheTypeChecks,
   resolveMaxCheckouts,
 } from './options.js'
 import { enterSession, type ExternalModules, HostModules, MontySession } from './session.js'
@@ -39,6 +40,11 @@ export interface MontyOptions {
    * with checked-out workers, and a larger `preWarm` rejects `create()`.
    */
   preWarm?: number
+  /**
+   * Reuse each worker's last successful first-feed type check across fresh sessions (default false).
+   * Hits are visible through timing. Only enable within a single trust domain.
+   */
+  cacheTypeChecks?: boolean
   /** Worker cap; checkouts beyond it wait (default: CPU count). */
   maxProcesses?: number
   /**
@@ -201,6 +207,7 @@ export class Monty {
     const native = new NativePool({
       binaryPath: findMontyBinary(options.binaryPath),
       minProcesses: options.minProcesses ?? 1,
+      cacheTypeChecks: resolveCacheTypeChecks(options.cacheTypeChecks),
       maxProcesses: options.maxProcesses ?? availableParallelism(),
       ...(options.preWarm !== undefined ? { preWarm: options.preWarm } : {}),
       executionClock: options.executionClock,

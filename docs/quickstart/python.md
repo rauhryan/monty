@@ -445,6 +445,7 @@ pool = Monty(
     binary_path=None,  # explicit path to the `monty` worker binary
     min_processes=1,  # workers spawned eagerly and kept warm
     pre_warm=0,  # idle workers kept ready beyond those checked out
+    cache_type_checks=False,  # reuse a successful first check on the same worker
     max_processes=None,  # cap on live workers; defaults to the CPU count
     checkout_timeout=None,  # seconds `checkout()` waits for a free worker
     request_timeout=None,  # hard per-turn deadline; kills the worker
@@ -458,6 +459,8 @@ It catches hangs the in-sandbox limits cannot see, because those are only checke
 A loop of quick host calls resets it each turn; set [`max_feed_duration_secs`](../resource-limits.md) as well.
 
 [`AsyncMonty`][pydantic_monty.AsyncMonty] takes the same arguments.
+See [reusing a successful check](../type-checking.md#reusing-a-successful-check) before enabling `cache_type_checks`
+on a pool shared by multiple callers.
 
 ## Where next
 

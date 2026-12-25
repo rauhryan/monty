@@ -28,8 +28,9 @@ export interface WorkerLike {
   terminate(): void | Promise<string | null>
 }
 
-/** Hard per-turn deadline independent of the interpreter's duration limits. */
+/** Startup configuration and the host's independent per-turn deadline. */
 export interface WorkerChannelOptions {
+  cacheTypeChecks?: boolean
   requestTimeoutMs?: number
 }
 

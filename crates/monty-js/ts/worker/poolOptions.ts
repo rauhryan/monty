@@ -1,3 +1,4 @@
+import { resolveCacheTypeChecks } from '../options.js'
 import type { Monty as NativeMonty, MontyOptions } from '../pool.js'
 import type { WorkerChannelOptions, WorkerMessage } from './channel.js'
 import { timeoutOption } from './deadline.js'
@@ -63,7 +64,10 @@ export function createWorkerPoolFromFactory(
 
 /** Validates the channel's independent hard per-request deadline. */
 export function workerChannelOptions(options: WasmPoolOptions): WorkerChannelOptions {
-  return { requestTimeoutMs: seconds(options.requestTimeout, 'requestTimeout') }
+  return {
+    requestTimeoutMs: seconds(options.requestTimeout, 'requestTimeout'),
+    cacheTypeChecks: resolveCacheTypeChecks(options.cacheTypeChecks),
+  }
 }
 
 /** Converts public seconds to validated host timer milliseconds. */

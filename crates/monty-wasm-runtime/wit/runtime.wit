@@ -5,6 +5,9 @@ interface worker {
     /// Pure semantic admission capability, independent of transport versions.
     cancellation-contract: func() -> u32;
 
+    /// Allow the worker to reuse its last successful first-feed type check across sessions.
+    enable-type-check-cache: func();
+
     /// Whether the component can accept another request after this turn.
     enum status {
         /// The worker remains ready for another turn.

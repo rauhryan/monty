@@ -150,6 +150,10 @@ pub struct PoolConfig {
     /// outside every session's `max_memory`, wasted if sessions do not type-check.
     /// Subprocess transport only; off by default.
     pub prewarm_type_checker: bool,
+    /// Reuse each worker's last successful first-feed type check across fresh sessions.
+    /// Hits are observable through timing. Enable only for callers who may know
+    /// about each other's checks. Subprocess transport only, off by default.
+    pub cache_type_checks: bool,
     /// Floor on ready (idle) workers, 0 by default, sharing `max_processes` with
     /// those checked out: each one a checkout takes is replaced in the background,
     /// and a checkout waits for one already starting rather than starting another.
@@ -214,6 +218,7 @@ impl PoolConfig {
             pre_warm_metadata: None,
             max_decode_bytes: DEFAULT_MAX_DECODE_BYTES,
             prewarm_type_checker: false,
+            cache_type_checks: false,
             #[cfg(feature = "telemetry")]
             metrics: None,
         }

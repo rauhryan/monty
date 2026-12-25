@@ -71,6 +71,10 @@ with the builtins resolved at startup and between sessions, so a session's first
 skips that work; a request arriving mid-build waits for it. It costs about 6 MiB per worker, counted in the worker's
 baseline rather than any session's `max_memory`.
 
+`monty subprocess --cache-type-checks` lets the worker reuse its last successful type check
+on the first feed of a fresh session. Leave it off when callers must not learn about previous
+checks through timing.
+
 The wheels are built from the
 [`monty-runtime`](https://crates.io/crates/monty-runtime) crate; see its
 readme for cargo features, telemetry, and the rest of the Rust-side detail.
