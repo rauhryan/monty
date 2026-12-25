@@ -22,6 +22,10 @@ def main():
     parser.add_argument('--width', type=int, default=2, help='outstanding host calls per workflow')
     parser.add_argument('--order', action='store_true', help='use the typed order example with two acquisitions')
     parser.add_argument('--skip-type-check', action='store_true', help='skip checking the known order source on feed')
+    parser.add_argument(
+        '--cache-type-checks', action='store_true', help='reuse successful first-feed checks per worker'
+    )
+    parser.add_argument('--wasm-spares', type=int, default=0, help='extra Wasm worker slots kept warm for recycling')
     parser.add_argument('--producer', choices=BACKENDS, default='native')
     parser.add_argument('--workers', type=int, default=4, help='concurrent producer sessions')
     parser.add_argument(
@@ -39,7 +43,13 @@ def main():
         parser.error('the order example has exactly two concurrent host calls')
     if args.skip_type_check and not args.order:
         parser.error('--skip-type-check only applies to --order')
+    if args.cache_type_checks and (not args.order or args.skip_type_check):
+        parser.error('--cache-type-checks requires --order with type checking enabled')
+    if args.wasm_spares < 0:
+        parser.error('--wasm-spares must be nonnegative')
     readers = args.restore or [(args.producer, args.workers)]
+    if args.wasm_spares and args.producer != 'wasm' and not any(backend == 'wasm' for backend, _ in readers):
+        parser.error('--wasm-spares requires a Wasm producer or reader')
     if not 1 <= args.workers <= args.count or any(not 1 <= workers <= args.count for _, workers in readers):
         parser.error('worker counts must be between 1 and count')
     config = dict(
@@ -48,6 +58,8 @@ def main():
         prelude=args.prelude,
         order=args.order,
         skipTypeCheck=args.skip_type_check,
+        cacheTypeChecks=args.cache_type_checks,
+        wasmSpares=args.wasm_spares,
         warmup=args.warmup,
         codec=args.codec,
         recycle=args.recycle or None,
@@ -66,7 +78,16 @@ def main():
             else:
                 if digest != report['sha256']:
                     raise RuntimeError('checkpoint file changed')
-                for key in ('rawBytes', 'storedBytes', 'fileBytes', 'count'):
+                for key in (
+                    'rawBytes',
+                    'storedBytes',
+                    'minRawBytes',
+                    'maxRawBytes',
+                    'minStoredBytes',
+                    'maxStoredBytes',
+                    'fileBytes',
+                    'count',
+                ):
                     if result[key] != report['phases'][0][key]:
                         raise RuntimeError(f'{key} changed after recovery')
             report['phases'].append(result)

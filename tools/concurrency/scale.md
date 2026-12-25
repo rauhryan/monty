@@ -31,7 +31,10 @@ python3 tools/concurrency/scale.py --count 100000 --warmup 200 --workers 4 \
 
 Each `--restore BACKEND:WORKERS` starts a fresh Node process reading the same file.
 Use `--producer wasm` to reverse the direction.
-The default producer is native. Each pool has one outstanding session per worker.
+The default producer is native. Worker counts select the number of lanes. Each lane has one outstanding session.
+Pass `--wasm-spares N` to give each Wasm pool `N` extra worker slots and keep that many idle workers ready with `preWarm`.
+A four-lane pool with `--wasm-spares 1` uses up to five workers while running at most four workflows at once.
+The default of zero retains the original worker cap.
 The default benchmark uses explicit imports, Zstandard and a worker lifetime of 1,000 checkouts.
 The public pool normally enables the import prelude. Pass `--prelude` to measure that behavior.
 Use `--recycle 0` to isolate reuse without periodic replacement.
@@ -56,10 +59,16 @@ commit, notification and close in order. These calls use local replies and have 
 The benchmark checks the order identifier at every call and the final receipt.
 Use the same configuration with `--skip-type-check` to isolate the cost of checking this fixed input on every new feed.
 This control keeps the stubs and typed session configuration. It changes only the per-feed checker option.
+Use `--cache-type-checks` to measure [reuse of successful checks](../../docs/type-checking.md#reusing-a-successful-check).
+Each new worker checks the order once before it can serve a hit. All orders keep their type-check history.
+The two flags are mutually exclusive.
 
 ```sh
 python3 tools/concurrency/scale.py --order --count 500 --warmup 12 --restore native:4 --restore wasm:4
+python3 tools/concurrency/scale.py --order --count 500 --warmup 12 --restore native:4 --restore wasm:4 --cache-type-checks
 python3 tools/concurrency/scale.py --order --count 500 --warmup 12 --restore native:4 --restore wasm:4 --skip-type-check
+python3 tools/concurrency/scale.py --order --cache-type-checks --count 100000 --warmup 200 \
+  --workers 4 --restore native:4 --restore wasm:4 --wasm-spares 4
 ```
 
 ## What the numbers mean
@@ -67,6 +76,8 @@ python3 tools/concurrency/scale.py --order --count 500 --warmup 12 --restore nat
 - `rawBytes` counts Monty dumps. `storedBytes` counts the independently encoded payloads.
     `fileBytes` also includes two 32-bit fields for workflow index and length, plus a 32-bit ID for each call.
     The codec runs synchronously in the host using Node's defaults, without a shared dictionary.
+    The Zstandard path uses the [storage helpers](../../docs/snapshots.md#compressing-dumps-for-storage).
+    `minRawBytes` and `maxRawBytes` give the uncompressed range, with matching fields for stored sizes.
 - `workflowsPerSecond` covers the timed batch, including session checkout, local file I/O, verification and session close.
     Parking includes one final `fsync`. A per-record durable write would have a different cost.
     Each reader starts after the producer exits and the parent hashes the file, so reads benefit from the OS page cache.
@@ -75,6 +86,9 @@ python3 tools/concurrency/scale.py --order --count 500 --warmup 12 --restore nat
     `latencyMs.total` starts when a lane takes a workflow and ends after the session closes.
     The final file sync, initial pool creation and warmup are outside per-workflow latency.
     Percentiles use nearest rank. The maximum includes worker replacement during the timed batch.
+- `workersUsed` counts distinct worker IDs serving the measured batch. It includes replacements.
+    `checkoutsOver10ms` and `workflowsOver10ms` count individual delays above 10 ms during checkout and end to end.
+    `latencyMs.close` includes worker retirement when the checkout reaches its lifetime limit.
 - `memoryKiB` samples the Node process and its direct worker subprocesses from Linux procfs about every 200 ms.
     Proportional set size (PSS) apportions shared pages. Summed RSS counts shared pages in each process.
     Samples include startup, warmup and the benchmark's timing arrays. Short spikes can fall between samples.

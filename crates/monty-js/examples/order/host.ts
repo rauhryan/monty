@@ -14,11 +14,13 @@ import {
   type Snapshot,
   type MontySession,
 } from '@pydantic/monty/wasm'
+import { compressSnapshot, decompressSnapshot } from '@pydantic/monty/zstd'
 
 const [scenario, phase, directory] = process.argv.slice(2)
 assert(directory, 'Run npm run test:order to create a private directory for each order')
 const effectFile = join(directory, 'effects')
 const checkpointFile = join(directory, 'checkpoint')
+const maxSnapshotBytes = 1024 * 1024 // This example allows at most 1 MiB per uncompressed dump.
 const order = 'order-42'
 const source = readFileSync(new URL('order.py', import.meta.url), 'utf8')
 const stubs = readFileSync(new URL('host.pyi', import.meta.url), 'utf8')
@@ -27,7 +29,7 @@ const failingCleanup = ['propagate', 'save'].includes(scenario)
 const paymentFirst = ['payment-first', 'reserve-fails'].includes(scenario)
 
 type RecordEntry = { id: string; value: string | null; error?: string }
-type Checkpoint = { bytes: Uint8Array; pending: Map<number, string>; requests: string[] }
+type Checkpoint = { snapshotZstd: Uint8Array; pending: Map<number, string>; requests: string[] }
 
 // Each operation occurs at most once per order in this example. The simulated
 // service owns its record independently of the host's last VM checkpoint.
@@ -73,7 +75,7 @@ const requests = saved?.requests ?? []
 
 async function drive(session: MontySession) {
   let turn: Snapshot = saved
-    ? await session.loadSnapshot(saved.bytes)
+    ? await session.loadSnapshot(decompressSnapshot(saved.snapshotZstd, maxSnapshotBytes))
     : await session.feedStart(scenario === 'invalid' ? 'await commit(42)' : source, {
         inputs: { order_id: order, save_failure: scenario === 'save' },
       })
@@ -106,7 +108,10 @@ async function drive(session: MontySession) {
       assert(turn instanceof FutureSnapshot)
       assert.deepEqual(turn.pendingCallIds, [callId])
       if (phase === 'before' || phase === 'after') {
-        writeFileSync(checkpointFile, serialize({ bytes: await turn.dump(), pending, requests }))
+        const dump = await turn.dump()
+        assert(dump.byteLength <= maxSnapshotBytes)
+        const checkpoint: Checkpoint = { snapshotZstd: compressSnapshot(dump), pending, requests }
+        writeFileSync(checkpointFile, serialize(checkpoint))
         if (phase === 'after') perform(action)
         return 'paused'
       }

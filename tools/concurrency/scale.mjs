@@ -2,18 +2,35 @@
 import assert from 'node:assert/strict'
 import { fstatSync, fsyncSync, readFileSync, readSync, writeSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import * as zlib from 'node:zlib'
+import { gzipSync, gunzipSync } from 'node:zlib'
 
-const { phase, backend, workers, count, width, prelude, order, skipTypeCheck, warmup, codec, recycle, fd } = JSON.parse(
-  process.argv[2],
-)
+import { compressSnapshot, decompressSnapshot } from '../../crates/monty-js/dist/zstd.js'
+
+const {
+  phase,
+  backend,
+  workers,
+  count,
+  width,
+  prelude,
+  order,
+  skipTypeCheck,
+  cacheTypeChecks,
+  wasmSpares,
+  warmup,
+  codec,
+  recycle,
+  fd,
+} = JSON.parse(process.argv[2])
 const producing = phase === 'park'
+const preWarm = backend === 'wasm' ? wasmSpares : 0
+// The benchmark reads only its own records. Bound decompression to the worker frame limit.
+const maxOutputLength = 256 * 1024 * 1024
 const [encode, decode] = {
   raw: [(b) => b, (b) => b],
-  gzip: [zlib.gzipSync, zlib.gunzipSync],
-  zstd: [zlib.zstdCompressSync, zlib.zstdDecompressSync],
+  gzip: [gzipSync, (b) => gunzipSync(b, { maxOutputLength })],
+  zstd: [compressSnapshot, (b) => decompressSnapshot(b, maxOutputLength)],
 }[codec]
-assert(encode && decode, 'Use Node 24 or later for Zstandard')
 
 const example = new URL('../../crates/monty-js/examples/order/', import.meta.url)
 const config = { importPrelude: prelude }
@@ -41,7 +58,9 @@ const { Monty, FunctionSnapshot, FutureSnapshot, MontyComplete } =
     : await import('../../crates/monty-js/dist/worker/index.node.js')
 const pool = await Monty.create({
   minProcesses: workers,
-  maxProcesses: workers,
+  maxProcesses: workers + preWarm,
+  preWarm,
+  cacheTypeChecks,
   maxCheckoutsPerWorker: recycle,
   ...(backend === 'native' ? { binaryPath: process.env.MONTY_BIN } : {}),
 })
@@ -49,9 +68,12 @@ const startupMs = performance.now() - start
 const seen = new Uint8Array(count)
 const slots = Array.from({ length: width }, (_, i) => i)
 const timers = {}
+const workerIds = new Set()
 let offset = 0
 let rawBytes = 0
 let storedBytes = 0
+let minRawBytes = Infinity
+let maxRawBytes = 0
 let minStoredBytes = Infinity
 let maxStoredBytes = 0
 
@@ -79,6 +101,11 @@ try {
       prelude,
       workload: order ? 'order' : 'gather',
       typeChecked: order && !skipTypeCheck,
+      cacheTypeChecks,
+      preWarm,
+      workersUsed: workerIds.size,
+      checkoutsOver10ms: timers.checkout.filter((ms) => ms > 10).length,
+      workflowsOver10ms: timers.total.filter((ms) => ms > 10).length,
       codec,
       recycle,
       warmup,
@@ -89,6 +116,8 @@ try {
       workflowsPerSecond: (count * 1000) / durationMs,
       rawBytes,
       storedBytes,
+      minRawBytes,
+      maxRawBytes,
       minStoredBytes,
       maxStoredBytes,
       fileBytes,
@@ -108,11 +137,17 @@ async function batch(size, warming) {
       const begin = performance.now()
       const session = await pool.checkout(config)
       const ready = performance.now()
+      if (!warming) {
+        assert.notEqual(session.workerId, undefined)
+        workerIds.add(session.workerId)
+      }
       try {
         if (producing) await park(session, index, warming)
         else await restore(session, index, warming)
       } finally {
+        const closing = performance.now()
         await session.close()
+        if (!warming) record('close', index, performance.now() - closing)
       }
       if (!warming) {
         record('checkout', index, ready - begin)
@@ -214,6 +249,8 @@ function mark(index, bytes, payload) {
   seen[index] = 1
   rawBytes += bytes.length
   storedBytes += payload.length
+  minRawBytes = Math.min(minRawBytes, bytes.length)
+  maxRawBytes = Math.max(maxRawBytes, bytes.length)
   minStoredBytes = Math.min(minStoredBytes, payload.length)
   maxStoredBytes = Math.max(maxStoredBytes, payload.length)
 }
