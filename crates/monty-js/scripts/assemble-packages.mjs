@@ -113,6 +113,8 @@ stageMainPackage(mainDirectory)
 packAndValidate(mainDirectory, 'monty-main.tgz', [
   'dist/index.js',
   'dist/node.js',
+  'dist/zstd.js',
+  'dist/zstd.d.ts',
   'dist/shared.js',
   'dist/worker/index.js',
   'dist/worker/index.node.js',

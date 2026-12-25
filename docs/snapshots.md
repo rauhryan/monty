@@ -343,6 +343,20 @@ Once restoration is attempted, a failure, including using the wrong loader for a
 Check out a fresh session rather than retrying on the failed one.
 Calling a loader after a feed or a previous load is rejected before restoration, leaving the existing session usable.
 
+### Compressing dumps for storage
+
+In Node.js, import `compressSnapshot` and `decompressSnapshot` from `@pydantic/monty/zstd`.
+Use `compressSnapshot(await snapshot.dump())` at a pause or `compressSnapshot(await session.dump())` between feeds.
+The helpers write and read one standard Zstandard frame with a declared uncompressed size.
+Python 3.14 or later can read and write these frames with `compression.zstd.decompress` and `compression.zstd.compress`.
+Compression runs synchronously on the calling thread, after the worker has sent the raw dump.
+The 256 MiB message cap still applies to the raw bytes.
+
+Verify the [provenance and integrity](#snapshot-trust) of the stored frame before decompressing it.
+Pass `decompressSnapshot(frame, maxOutputLength)` to `loadSnapshot` or `loadSession`, matching the original dump kind.
+Set `maxOutputLength` to a positive safe integer in bytes using your application's limit for an uncompressed dump.
+Decompression throws if the output exceeds that limit.
+
 ## What restoring does and does not carry
 
 - **The dump carries its own configuration.** `script_name` and type-check state come from the dump, not from the
