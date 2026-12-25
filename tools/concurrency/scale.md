@@ -99,6 +99,102 @@ python3 tools/concurrency/scale.py --order --cache-type-checks --count 100000 --
     The parent compares byte counts and rechecks the file hash after each reader.
     The temporary file contains trusted output from this invocation only and is deleted on exit.
 
+## Worker and storage tradeoffs
+
+We compared settings on [the same build at 77777dac](https://github.com/rauhryan/monty/commit/77777dacb92e4b72f210f23f83c7c00f5269f15e)
+on December 25, 2026.
+The Linux x86-64 VM had eight vCPUs (Intel Xeon E5-2620 v3).
+We built both workers locally with the workspace release profile and used Node 24.22.0 and Python 3.13.5.
+Each comparison used four active sessions, explicit imports and the default lifetime of 1,000 checkouts.
+For the short comparisons, we varied the order of settings across three runs and report the median of each metric unless stated otherwise.
+
+### Repeating the same typed program
+
+We varied the order ID while keeping the source and declarations fixed.
+Use `--order` with and without `--cache-type-checks`.
+For the Wasm producer, add `--producer wasm`.
+Each run included 12 warmup orders, then 500 measured orders for native or 160 for Wasm.
+Type checking stayed on in both cases.
+The timed batch starts after the first checks on the initial workers.
+The table measures starting and parking an order with Zstandard compression.
+
+| Producer | Check each time (orders/s) | Reuse on match (orders/s) | Check each time p50 (ms) | Reuse on match p50 (ms) |
+| -------- | -------------------------: | ------------------------: | -----------------------: | ----------------------: |
+| Native   |                       88.2 |                     905.2 |                    42.40 |                    4.07 |
+| Wasm     |                       61.5 |                     366.1 |                    57.44 |                    9.26 |
+
+Each worker caches one successful first check.
+Changing programs frequently or recycling workers sooner reduces the opportunity for reuse.
+A restore loads the saved type history and gains no such shortcut.
+
+### Keeping Wasm replacements ready
+
+Each run restored 12,000 two-call workflows after 200 warmups.
+The active count stayed at four while the worker cap grew from four to eight.
+The slow checkout count and worst checkout cover all 36,000 recoveries per setting.
+The p99 covers the entire recovery through session close.
+
+| Spares | Recoveries/s | Checkouts over 10 ms | Worst checkout (ms) | Total p99 (ms) | Peak PSS (MiB) |
+| -----: | -----------: | -------------------: | ------------------: | -------------: | -------------: |
+|      0 |        1,919 |                   36 |               277.2 |           4.68 |            525 |
+|      1 |        1,974 |                   18 |               289.6 |           4.81 |            584 |
+|      2 |        1,985 |                   13 |               266.6 |           5.65 |            653 |
+|      3 |        2,014 |                    7 |               311.8 |           6.82 |            699 |
+|      4 |        1,982 |                    3 |                12.2 |           7.36 |            760 |
+
+Fewer than four spares still left long checkouts when several workers retired together.
+Four spares reduced the longest waits and used about 236 MiB more peak memory.
+They also increased the number of whole workflows taking over 10 ms from 60 to 142 across the three runs.
+Measure both checkout delays and end-to-end latency before choosing an idle target.
+
+```sh
+for spares in 0 1 2 3 4; do
+  python3 tools/concurrency/scale.py --count 12000 --warmup 200 --workers 4 \
+    --restore wasm:4 --wasm-spares "$spares" > "wasm-$spares.json"
+done
+```
+
+### Compressing each checkpoint
+
+On the small two-call workload, Zstandard reduced the mean payload from 5,895 to 2,923 bytes.
+In three 5,000-workflow runs per setting, native parking throughput fell from 1,863 to 1,507 workflows/s
+and recovery throughput fell from 3,044 to 2,557 workflows/s.
+Compression and decompression ran synchronously in Node.
+The storage tradeoff depends on the cost of moving and storing bytes.
+
+### Recovering the same 100,000 workflows
+
+We ran each workload once at this scale with 200 warmups.
+The native producer exited with all 100,000 workflows parked and 200,000 calls outstanding.
+An independent scan found 100,000 distinct IDs and 100,000 distinct payloads in each file.
+Three fresh readers recovered every result from each file.
+The two Wasm readers had zero or four spares.
+We reversed their order for the second workload.
+To measure these settings separately, use the same command with `--wasm-spares 0` and `--wasm-spares 4`.
+All pools recycled workers after 1,000 checkouts.
+
+Parking the two-call gather workload took 59.15 seconds and produced 589,500,000 bytes of raw dumps.
+Zstandard reduced the payload to 292,299,678 bytes.
+The file with host headers occupied 280.3 MiB.
+Parking typed orders took 89.96 seconds and produced 2,317,998,535 bytes of raw dumps.
+Zstandard reduced the payload to 873,343,170 bytes.
+The file with host headers occupied 834.4 MiB.
+The order producer used the type-check cache.
+Each replacement checked its own first order.
+
+| Workload     | Reader          | Seconds | Recoveries/s | Worst checkout (ms) | Total p99 (ms) | Peak PSS (MiB) |
+| ------------ | --------------- | ------: | -----------: | ------------------: | -------------: | -------------: |
+| Gather       | Native          |   33.44 |        2,991 |               10.96 |           2.02 |            211 |
+| Gather       | Wasm, no spares |   45.55 |        2,196 |              281.63 |           3.89 |            556 |
+| Gather       | Wasm, 4 spares  |   44.61 |        2,242 |               15.71 |           6.20 |            815 |
+| Typed orders | Native          |   85.05 |        1,176 |                7.49 |           5.13 |            220 |
+| Typed orders | Wasm, no spares |  105.24 |          950 |              266.88 |           8.09 |            580 |
+| Typed orders | Wasm, 4 spares  |  106.92 |          935 |               11.83 |          10.02 |            832 |
+
+On the order workload, four spares reduced the number of checkouts over 10 ms from 99 to one.
+They also raised peak PSS by 252 MiB, and the full recovery took 1.68 seconds longer.
+For these orders, choose four spares only if reducing occasional checkout delays justifies that cost.
+
 ## Reference measurements
 
 On December 25, 2026, we used [fork main at 6cef3be1](https://github.com/rauhryan/monty/commit/6cef3be172779299916dfd2ae149b9506b6e38a1)
