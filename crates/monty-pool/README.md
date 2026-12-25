@@ -152,6 +152,10 @@ Invalid snapshots have no correctness or availability guarantees.
   `Some(DEFAULT_MAX_CHECKOUTS_PER_WORKER)` (1000); `None` never recycles. With the
   subprocess transport, `Some(1)` runs every session in a fresh process, which with
   `min_processes > 0` the background refill has usually spawned before the checkout asks.
+- **Repeated programs** — `cache_type_checks` lets a subprocess reuse its last successful first-feed type check.
+  Each worker keeps a fingerprint of the checker inputs, including the resolved modules.
+  A hit is visible through timing, so only enable it for callers who may know about each other's previous checks.
+  The default is off. Recycling the worker clears its entry.
 - **Prewarmed type checker** — `prewarm_type_checker` has each worker build a type checker with
   the builtins resolved at startup and between checkouts, so a session's first type-checked feed skips that
   work; a checkout arriving mid-build waits for it. It costs

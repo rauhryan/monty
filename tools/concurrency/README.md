@@ -55,6 +55,12 @@ The [source fixtures](../../crates/monty/tests/fixtures/concurrency/README.md) i
 The comparator rejects duplicate JSON keys, nonfinite values, type-coerced equality and mismatched restore traces.
 Runner tests exercise lock contention, evidence overwrite, budget limits and changes to sources or build receipts.
 
+## Parked workflow benchmark
+
+[Measure checkpoint storage and recovery](scale.md) with the built JS package and native or Wasm workers.
+The benchmark creates a private file of distinct suspended sessions, exits the producer and verifies every
+workflow in fresh reader processes. It runs separately from the correctness suite.
+
 ## Ownership and compatibility tests
 
 The [generator runtime tests](../../crates/monty/tests/generator_runtime/) check live heap ownership and disposal.

@@ -248,6 +248,22 @@ type.
 Set `skip_type_check=True` on an individual `feed_run` or `feed_start` (`skipTypeCheck` in JavaScript) to bypass
 checking for that feed only.
 
+## Reusing a successful check
+
+A worker that runs the same program in many fresh sessions can reuse its last successful first-feed type check.
+Enable `cache_type_checks=True` on `Monty` or `AsyncMonty`, `cacheTypeChecks: true` on a local JavaScript pool
+(native or Wasm), or `PoolConfig::cache_type_checks` in Rust.
+You still enable type checking on each checkout.
+
+Each worker keeps one fingerprint of the program, script name, host declarations, import prelude,
+diagnostic settings and resolved module names, paths and contents. It resolves imports before comparing the fingerprint.
+Changing a runtime input such as an order ID does not change the static check.
+Every call runs the program with its own inputs and limits, and completed snippets still contribute to later checks
+and snapshots. Failed and skipped checks never populate the cache. Later feeds and restored sessions check normally.
+
+The cache is off by default. A faster response can reveal that another session checked the same program and declarations.
+Use separate pools for callers who should not share that information. Recycling a worker clears its entry.
+
 ## Reading the diagnostics
 
 [`MontyTypingError.display()`][pydantic_monty.MontyTypingError.display] returns ty's rendered output — source context, underlines and rule names, one diagnostic

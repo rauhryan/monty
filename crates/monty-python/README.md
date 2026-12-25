@@ -118,6 +118,10 @@ An import of a non-bundled name the mapping does not answer reads `<cwd>/name/__
 This requires the `pydantic-monty-runtime` package, which is generally
 installed as part of the `pydantic-monty` meta-package.
 
+For repeated programs, `Monty(cache_type_checks=True)` and `AsyncMonty(cache_type_checks=True)` let each worker
+reuse its last successful type check on the first feed of a fresh session.
+A hit is visible through timing. Only enable this for callers who may know about each other's previous checks.
+
 `Monty(pre_warm=2)` and `AsyncMonty(pre_warm=2)` keep two idle workers ready beyond those checked out: each one a
 checkout takes is replaced in the background, and a checkout that finds none waits for one already spawning, or spawns
 its own when every spawning one is already claimed.

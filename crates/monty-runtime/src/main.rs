@@ -124,6 +124,10 @@ enum Command {
         /// check skips resolving builtins. Costs about 6 MiB per worker.
         #[arg(long)]
         prewarm_type_checker: bool,
+        /// Reuse the last successful first-feed type check. Only for sessions
+        /// where revealing prior checks through timing is acceptable.
+        #[arg(long)]
+        cache_type_checks: bool,
     },
 }
 
@@ -225,12 +229,16 @@ impl Cli {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    if let Some(Command::Subprocess { prewarm_type_checker }) = cli.subcommand {
+    if let Some(Command::Subprocess {
+        prewarm_type_checker,
+        cache_type_checks,
+    }) = cli.subcommand
+    {
         if let Some(flag) = cli.subprocess_conflict() {
             eprintln!("error: `subprocess` cannot be combined with {flag}");
             ExitCode::FAILURE
         } else {
-            subprocess::run(prewarm_type_checker)
+            subprocess::run(prewarm_type_checker, cache_type_checks)
         }
     } else {
         run_standalone(cli)

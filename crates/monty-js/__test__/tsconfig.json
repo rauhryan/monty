@@ -13,6 +13,7 @@
     "paths": {
       "@pydantic/monty": ["../ts/index.ts"],
       "@pydantic/monty/node": ["../ts/node.ts"],
+      "@pydantic/monty/zstd": ["../ts/zstd.ts"],
       "@pydantic/monty/wasm": ["../ts/worker/index.ts"]
     }
   },

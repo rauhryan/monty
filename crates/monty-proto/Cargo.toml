@@ -25,6 +25,7 @@ monty = { workspace = true, optional = true }
 prost = { workspace = true }
 # Optional: used with the worker feature
 monty-type-checking = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 # Optional: powers the `python` feature's Python ↔ MontyObject conversion layer
 pyo3 = { workspace = true, optional = true, features = ["num-bigint"] }
 # Optional: the `python` feature iterates `MontyType` to build its round-trip table
@@ -56,7 +57,7 @@ grpc = ["dep:tonic", "dep:bytes", "dep:strum"]
 # the interpreter. Off by default so host-side consumers (monty-pool, the
 # bindings) never link the interpreter itself.
 # `tzdb-bundled` so every worker resolves zone names; native binaries add `tzdb` for the OS copy.
-worker = ["dep:monty", "dep:monty-type-checking", "monty-types/tzdb-bundled"]
+worker = ["dep:monty", "dep:monty-type-checking", "dep:sha2", "monty-types/tzdb-bundled"]
 
 [[bin]]
 name = "generate-proto"

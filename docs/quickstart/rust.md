@@ -187,6 +187,9 @@ see [snapshot security](../security/architecture.md#deserializing-snapshots).
     Remote checkouts are single-use, so the setting does not apply to them.
     While a subprocess pool is open, recycled, crashed and discarded workers are replaced in the background until `min_processes` are live again, so checkouts usually find a warm worker.
     `PoolConfig::pre_warm` also keeps that many idle workers ready beyond those checked out, replacing each one a checkout takes.
+- **Repeated programs** — `PoolConfig::cache_type_checks` lets each subprocess reuse its last
+    [successful first-feed check](../type-checking.md#reusing-a-successful-check).
+    Only enable it where callers may learn about previous checks through timing.
 - **Prewarmed type checker** — `prewarm_type_checker` has subprocess workers resolve the builtins between checkouts, ahead of
     a session's first type check, at about 6 MiB per worker outside every session's `max_memory`.
 

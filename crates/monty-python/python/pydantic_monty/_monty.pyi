@@ -772,6 +772,7 @@ class Monty:
         feed_duration_limit_grace: float | None = 1.0,
         turn_duration_limit_grace: float | None = 1.0,
         pre_warm: int = 0,
+        cache_type_checks: bool = False,
     ) -> Self:
         """
         Configure a worker pool; the workers are spawned by `with`.
@@ -788,6 +789,9 @@ class Monty:
                 one a checkout takes is replaced in the background, so the next
                 checkout usually finds one ready. They count against
                 `max_processes`; a larger `pre_warm` raises `MontyConfigurationError`.
+            cache_type_checks: Reuse each worker's last successful first-feed type check.
+                A hit is visible through timing. Enable only for callers who may know
+                about each other's previous checks.
             max_processes: Cap on live workers (defaults to the CPU count);
                 checkouts beyond it wait for a worker to be returned.
             checkout_timeout: Seconds `checkout()` waits for a free worker
@@ -1152,6 +1156,7 @@ class AsyncMonty:
         turn_duration_limit_grace: float | None = 1.0,
         stream_async_calls: bool = False,
         pre_warm: int = 0,
+        cache_type_checks: bool = False,
     ) -> Self:
         """
         Configure a worker pool; the workers are spawned by `async with`.

@@ -1,3 +1,4 @@
+import { resolveCacheTypeChecks } from '../options.js'
 import type { Monty as NativeMonty, MontyOptions } from '../pool.js'
 import type { WorkerChannelOptions, WorkerMessage } from './channel.js'
 import { timeoutOption } from './deadline.js'
@@ -30,8 +31,6 @@ export interface WasmPoolOptions extends MontyOptions {
   createWorker?: () => BrowserWorker
   /** Ignored by WASM, whose workers suspend at every host call. */
   streamAsyncCalls?: boolean
-  /** Ignored by WASM, which only prewarms `minProcesses`. */
-  preWarm?: number
 }
 
 /** Applies the same public pool options to both worker backends. */
@@ -49,6 +48,7 @@ export function createWorkerPoolFromFactory(
   return WorkerPool.create(factory, {
     minWorkers: options.minProcesses,
     maxWorkers: options.maxProcesses ?? concurrency,
+    preWarm: options.preWarm,
     maxCheckoutsPerWorker: options.maxCheckoutsPerWorker,
     checkoutTimeoutMs: seconds(options.checkoutTimeout, 'checkoutTimeout'),
     feedDurationLimitGraceMs:
@@ -64,7 +64,11 @@ export function createWorkerPoolFromFactory(
 
 /** Validates the channel's independent hard per-request deadline. */
 export function workerChannelOptions(options: WasmPoolOptions): WorkerChannelOptions {
-  return { requestTimeoutMs: seconds(options.requestTimeout, 'requestTimeout') }
+  return {
+    requestTimeoutMs: seconds(options.requestTimeout, 'requestTimeout'),
+    cacheTypeChecks: resolveCacheTypeChecks(options.cacheTypeChecks),
+    warmDispatch: (options.preWarm ?? 0) > 0,
+  }
 }
 
 /** Converts public seconds to validated host timer milliseconds. */

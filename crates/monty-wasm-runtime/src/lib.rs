@@ -75,6 +75,10 @@ impl Guest for Component {
         9
     }
 
+    fn enable_type_check_cache() {
+        WORKER.with_borrow_mut(Worker::enable_type_check_cache);
+    }
+
     fn dispatch(request: Request) -> DispatchResult {
         let (result, allocator_ready) = WORKER.with_borrow_mut(|worker| {
             let mut result = dispatch(worker, request);

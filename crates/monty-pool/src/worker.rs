@@ -113,9 +113,7 @@ impl Worker {
         checkout_deadline: Option<Instant>,
     ) -> Result<Self, PoolError> {
         let worker = match &config.transport {
-            MontyTransport::Subprocess(binary_path) => {
-                Self::subprocess(binary_path, config.execution_clock, config.prewarm_type_checker)
-            }
+            MontyTransport::Subprocess(binary_path) => Self::subprocess(binary_path, config),
             MontyTransport::Remote(_) => {
                 let remote = remote.expect("a remote pool holds its channel");
                 remote
@@ -147,15 +145,14 @@ impl Worker {
     ///
     /// CPU mode records the child's CPU clock here, while the child is certainly
     /// unreaped, so later reads can detect a reused PID (see [`Clock`]).
-    fn subprocess(
-        binary_path: &PathBuf,
-        execution_clock: ExecutionClock,
-        prewarm_type_checker: bool,
-    ) -> Result<Self, PoolError> {
+    fn subprocess(binary_path: &PathBuf, config: &PoolConfig) -> Result<Self, PoolError> {
         let mut command = Command::new(binary_path);
         command.arg("subprocess");
-        if prewarm_type_checker {
+        if config.prewarm_type_checker {
             command.arg("--prewarm-type-checker");
+        }
+        if config.cache_type_checks {
+            command.arg("--cache-type-checks");
         }
         command
             // For extra safety, spawn the worker with an empty environment.
@@ -178,7 +175,7 @@ impl Worker {
             .map_err(|err| PoolError::Spawn(format!("{}: {err}", binary_path.display())))?;
 
         // a failure drops `child`, which `kill_on_drop` kills
-        let cpu_clock = match execution_clock {
+        let cpu_clock = match config.execution_clock {
             ExecutionClock::Cpu => {
                 Some(Clock::new(&child).map_err(|err| PoolError::Spawn(format!("recording child CPU clock: {err}")))?)
             }

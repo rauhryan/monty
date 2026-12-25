@@ -62,6 +62,10 @@ requests on stdin, framed events on stdout (see the
 runs Monty with crash isolation. It is meant to be driven by a client,
 not by hand.
 
+`monty subprocess --cache-type-checks` lets the worker reuse its last successful type check
+on the first feed of a fresh session. Leave it off when callers must not learn about previous
+checks through timing.
+
 The binary runs under the
 [`monty-alloc`](https://crates.io/crates/monty-alloc) global allocator, which
 provides the session's soft-limit usage and enforces a higher hard ceiling.

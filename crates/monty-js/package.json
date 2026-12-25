@@ -16,6 +16,10 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
+    "./zstd": {
+      "types": "./dist/zstd.d.ts",
+      "node": "./dist/zstd.js"
+    },
     "./wasm/worker": "./dist/worker/browserWorkerEntry.js",
     "./wasm": {
       "types": "./dist/worker/index.d.ts",

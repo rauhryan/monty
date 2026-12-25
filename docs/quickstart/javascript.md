@@ -401,7 +401,8 @@ import { Monty } from '@pydantic/monty'
 await using pool = await Monty.create({
   binaryPath: undefined, // explicit path to the `monty` worker binary
   minProcesses: 1, // workers spawned up front, and replaced in the background as they leave
-  preWarm: 0, // idle workers kept ready; they share maxProcesses with checked-out ones
+  preWarm: 0, // idle workers kept ready within maxProcesses
+  cacheTypeChecks: false, // reuse a successful first check on the same worker
   maxProcesses: 8, // cap on live workers; defaults to the CPU count
   checkoutTimeout: 5, // seconds to wait for a free worker
   requestTimeout: 30, // hard per-turn deadline; kills the worker
@@ -410,6 +411,10 @@ await using pool = await Monty.create({
   maxCheckoutsPerWorker: 100, // recycle a worker after N sessions
 })
 ```
+
+For repeated programs, `cacheTypeChecks: true` lets each local worker reuse its last successful
+[first-feed type check](../type-checking.md#reusing-a-successful-check).
+Keep it off when the timing of another caller's check must stay private.
 
 Closing a pool rejects pending/new checkouts and reaps idle workers; checked-out sessions remain usable until closed.
 `session.workerId` identifies the worker within its pool, including during turns and after the session closes.
@@ -565,10 +570,12 @@ Differences from the native path:
 - **Workers are required.** There is no in-process fallback; see [isolation guarantees](../security/architecture.md#crash-isolation).
     Startup has a separate 30-second deadline; request deadlines start after the worker is ready.
 - **Browser `maxProcesses` defaults to `navigator.hardwareConcurrency`**, or 4 when unavailable; Node uses its CPU count.
-- **`minProcesses` only prewarms.** A worker that is recycled, crashes or is discarded is replaced only when a checkout
-    is already waiting for it, so the pool can fall below `minProcesses` and a checkout that finds no idle worker
-    spawns a cold one.
-- **`preWarm` is ignored.** Only `minProcesses` workers are started ahead of a checkout.
+- **`minProcesses` sets the initial count.** Wasm starts the larger of `minProcesses` and `preWarm` workers.
+    During use it replenishes the idle `preWarm` target in the background, subject to `maxProcesses`.
+    Four busy workers and one spare need `maxProcesses: 5` and `preWarm: 1`.
+    When `preWarm` is positive, each worker processes a reset before it becomes ready.
+    This initializes the request path without running Python or consuming a checkout.
+    Each spare holds its own Wasm instance. The default of zero avoids this extra memory.
 - **`binaryPath` is ignored.** The bundled WASM asset is used instead.
 - **OS diagnostics are backend-specific.** Browser crashes have no OS exit status.
     A hard allocator limit traps WASM and raises `MontyCrashedError`, not the native worker's classified `MemoryError`;

@@ -2,6 +2,7 @@
 
 /** @module Interface pydantic:monty/worker **/
 export function cancellationContract(): number
+export function enableTypeCheckCache(): void
 export function dispatch(request: Request): DispatchResult
 /**
  * # Variants

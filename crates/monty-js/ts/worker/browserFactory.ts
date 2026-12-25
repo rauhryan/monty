@@ -30,7 +30,7 @@ export function browserWorkerFactory(
       : workerUrl
         ? new Worker(workerUrl, { type: 'module' })
         : new Worker(new URL('./browserWorkerEntry.js', import.meta.url), { type: 'module' })
-    worker.postMessage({ init: true, modules })
+    worker.postMessage({ init: true, modules, cacheTypeChecks: options.cacheTypeChecks })
     const like: WorkerLike = {
       post: (message) => worker.postMessage(message),
       onMessage: (handler) => worker.addEventListener('message', (event) => handler(event.data)),

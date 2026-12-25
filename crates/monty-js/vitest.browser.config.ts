@@ -31,8 +31,9 @@ export default defineConfig({
     include: ['__test__/*.spec.ts'],
     // `node_*` specs check things about the repo itself (reading source files,
     // shelling out) and cannot run against a filesystem-less browser, where
-    // every `node:` import resolves to the throwing stub above
-    exclude: ['__test__/node_*.spec.ts'],
+    // every `node:` import resolves to the throwing stub above. The Zstandard
+    // helpers run on both Node backends and require node:zlib.
+    exclude: ['__test__/node_*.spec.ts', '__test__/zstd.spec.ts'],
     testTimeout: 60_000,
     hookTimeout: 60_000,
     browser: {

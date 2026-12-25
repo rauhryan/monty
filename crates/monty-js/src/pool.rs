@@ -126,6 +126,8 @@ pub struct NativePoolOptions {
     /// Workers spawned eagerly by `start()`, and replaced in the background
     /// whenever one is recycled, crashes or is discarded.
     pub min_processes: u32,
+    /// Reuse the last successful first-feed type check per worker. Absent: off.
+    pub cache_type_checks: Option<bool>,
     /// Hard cap on live workers; checkouts beyond it wait.
     pub max_processes: u32,
     /// Idle workers kept ready beyond those checked out (see
@@ -355,6 +357,7 @@ impl NativePool {
             Some(_) => return Err(invalid("executionClock must be 'wall' or 'cpu'")),
         };
         config.min_processes = options.min_processes as usize;
+        config.cache_type_checks = options.cache_type_checks.unwrap_or(false);
         config.max_processes = options.max_processes as usize;
         config.pre_warm = options.pre_warm.unwrap_or(0) as usize;
         apply_timeouts(

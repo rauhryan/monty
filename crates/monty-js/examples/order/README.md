@@ -52,7 +52,9 @@ The host keeps answering cleanup calls even after requesting cancellation.
 ## Restart points
 
 When reversal fails, the host requests cancellation while Python awaits inventory release.
-It saves the VM bytes, pending call IDs and corresponding operations, and the request trace.
+It uses [Zstandard](../../../../docs/snapshots.md#compressing-dumps-for-storage) to compress the VM dump before saving it
+alongside pending call IDs, their corresponding operations and the request trace.
+The host caps the uncompressed dump at 1 MiB on both save and restore.
 The first process exits either before the service applies the release or after it records the release but before Python receives the reply.
 A new process loads the checkpoint into a fresh Wasm worker and sends the release reply with a second cancellation request.
 

@@ -15,6 +15,7 @@ import pytest
 from inline_snapshot import snapshot
 
 from pydantic_monty import (
+    AsyncMonty,
     Monty,
     MontyError,
     MontyRuntimeError,
@@ -65,6 +66,26 @@ error[unsupported-operator]: Unsupported `+` operation
   | Has type `Literal["hello"]`
 
 """)
+
+
+def test_cache_type_checks_rechecks_changed_stubs():
+    code = 'x: int = value + 1\nx'
+    with Monty(max_processes=1, cache_type_checks=True) as pool:
+        for value in [0, 41]:
+            with pool.checkout(type_check=True, type_check_stubs='value: int') as session:
+                assert session.feed_run(code, inputs={'value': value}) == value + 1
+        with pool.checkout(type_check=True, type_check_stubs='value: str') as session:
+            with pytest.raises(MontyTypingError):
+                session.feed_run(code, inputs={'value': 41})
+
+
+async def test_async_cache_type_checks_keeps_checked_bindings():
+    async with AsyncMonty(max_processes=1, cache_type_checks=True) as pool:
+        for _ in range(2):
+            async with pool.checkout(type_check=True) as session:
+                await session.feed_run('x: int = 42')
+                with pytest.raises(MontyTypingError):
+                    await session.feed_run('y: str = x')
 
 
 def test_type_check_no_cross_session_state_leak():

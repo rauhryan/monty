@@ -7,15 +7,14 @@
 
 import { parentPort, workerData } from 'node:worker_threads'
 
-import type { ComponentModules } from './host.js'
+import type { WorkerInit } from './host.js'
 import { serveDispatch } from './serve.js'
 
 void (async () => {
   const port = parentPort
   if (!port) throw new Error('nodeWorkerEntry must run as a worker thread')
-  const { modules } = workerData as { modules: ComponentModules }
   await serveDispatch(
-    modules,
+    workerData as WorkerInit,
     (reply) => port.postMessage(reply),
     (handler) => port.on('message', handler),
   )

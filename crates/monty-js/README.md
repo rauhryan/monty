@@ -4,6 +4,8 @@ Run Python in Monty's sandbox from JavaScript or TypeScript.
 Node uses subprocess workers, or remote workers over gRPC with `MontyRemote`; `@pydantic/monty/wasm` uses
 Node worker threads or browser Web Workers.
 Requires Node.js 22.18 or later when running under Node.
+In Node.js, `@pydantic/monty/zstd` can compress
+[snapshot and session dumps](https://pydantic.dev/docs/monty/concepts/snapshots/) for storage.
 
 ```sh
 npm install @pydantic/monty

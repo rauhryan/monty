@@ -264,6 +264,12 @@ function encodeRandomSeed(start: RandomStart): EncodedRandomSeed {
   throw new TypeError("randomStart must be 'system', 'call_host' or { seed: number | bigint | string | Uint8Array }")
 }
 
+/** Validate the opt-in before spawning a process or cloning options into a worker. */
+export function resolveCacheTypeChecks(value: boolean | undefined): boolean {
+  if (value !== undefined && typeof value !== 'boolean') throw new TypeError('cacheTypeChecks must be a boolean')
+  return value ?? false
+}
+
 /** Default `maxCheckoutsPerWorker`, matching `monty_pool::DEFAULT_MAX_CHECKOUTS_PER_WORKER`. */
 export const DEFAULT_MAX_CHECKOUTS_PER_WORKER = 1000
 

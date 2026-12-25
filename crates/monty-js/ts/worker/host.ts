@@ -12,6 +12,12 @@ import type {
 /** Core modules emitted by Jco for one transpiled WebAssembly component. */
 export type ComponentModules = Readonly<Record<string, WebAssembly.Module>>
 
+/** Configuration sent once to a new worker, separate from session requests. */
+export interface WorkerInit {
+  modules: ComponentModules
+  cacheTypeChecks?: boolean
+}
+
 /** Semantic request accepted by the Rust component. */
 export type DispatchRequest = ComponentRequest
 
@@ -24,11 +30,13 @@ export interface DispatchResult extends ComponentDispatchResult {
 export type Dispatcher = (request: DispatchRequest, timeoutMs?: number) => Promise<DispatchResult>
 
 /** Instantiates an isolated component and returns its persistent turn dispatcher. */
-export async function instantiateWorker(
-  modules: ComponentModules,
-): Promise<(request: DispatchRequest) => DispatchResult> {
+export async function instantiateWorker({
+  modules,
+  cacheTypeChecks,
+}: WorkerInit): Promise<(request: DispatchRequest) => DispatchResult> {
   const component = await instantiate((path) => getModule(modules, path), wasiImports())
   admitCancellationContract(component.worker)
+  if (cacheTypeChecks === true) component.worker.enableTypeCheckCache()
   return component.worker.dispatch
 }
 
