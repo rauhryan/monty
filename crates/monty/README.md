@@ -99,7 +99,7 @@ assert_eq!(result, MontyObject::int(42));
 
 Serialize a REPL session with `dump()` and restore it with `Dump::load()` to continue in another process or machine.
 The dump includes the interpreter state and the supplied script name, type-check state and module stubs.
-This pre-release fork writes and reads only dump format 68.
+This pre-release fork writes and reads only dump format 69.
 Finish earlier sessions on the worker build that created them.
 
 ```rust

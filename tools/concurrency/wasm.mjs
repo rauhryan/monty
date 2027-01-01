@@ -81,6 +81,13 @@ function feed(code, inputs = [], nodes = []) {
   return dispatch({tag:'feed', val:{code, inputs, values:{nodes}, skipTypeCheck:true, resolveTypeCheckImports:false, cwd:''}})
 }
 function resume(event, batch) {
+  if (event.tag === 'os-call') {
+    assert.equal(event.val.functionName, 'Path.read_text')
+    assert.equal(batch.results.length, 1)
+    const [{ id, value }] = batch.results
+    assert.equal(id, event.val.callId)
+    return dispatch({tag:'resume-call',val:{callId:id,outcome:{tag:'return-value',val:0},values:{nodes:[{tag:'text',val:value}]}}})
+  }
   if (batch.ack) {
     assert.equal(event.tag, 'function-call')
     const id = event.val.callId
@@ -93,6 +100,10 @@ function resume(event, batch) {
   return dispatch({tag:'resume-futures', val:{nativeCancel, results, values:{nodes:batch.map(reply => ({tag:'text', val:reply.value}))}}})
 }
 function boundary(event) {
+  if (event.tag === 'os-call') {
+    assert.equal(event.val.functionName, 'Path.read_text')
+    return [event, {call:{id:event.val.callId,label:event.val.functionName}}]
+  }
   if (step && event.tag === 'function-call') {
     return [event, {call:{id:event.val.callId,label:event.val.values.nodes[event.val.args[0]].val}}]
   }
@@ -114,16 +125,15 @@ assert.equal(dispatch({tag:'configure',val:{scriptName:'concurrent_io.py',typeCh
 let event
 if (mode === 'start' || mode === 'run') {
   event = feed(await readFile(source,'utf8'), [{name:'exchange',value:0}], [{tag:'function',val:{name:'exchange'}}])
-  if (event.tag === 'os-call') {
-    const { functionName, args, values, callId } = event.val
-    assert.equal(functionName, 'import')
+  if (event.tag === 'os-call' && event.val.functionName === 'import') {
+    const { args, values, callId } = event.val
     assert.deepEqual(values.nodes[args[0]], {tag:'text', val:'cleanup'})
     const file = {path:'/cleanup.py', source:await readFile(join(dirname(source),'cleanup.py'),'utf8')}
     event = dispatch({tag:'resume-call',val:{callId,outcome:{tag:'module-file',val:file},values:{nodes:[]}}})
   }
 } else {
   event = dispatch({tag:'load',val:new Uint8Array(await readFile(source))})
-  assert(['ok','resolve-futures','function-call'].includes(event.tag))
+  assert(['ok','resolve-futures','function-call','os-call'].includes(event.tag))
   if (mode === 'dispose') {
     assert.equal(dispatch({tag:'reset'}).tag,'ok')
     console.log('{"disposed":true}')
@@ -160,7 +170,7 @@ if (mode === 'run') {
   assert.equal(event.tag, 'complete')
   console.log(JSON.stringify(views))
 } else {
-  if (event.tag === 'resolve-futures' || event.tag === 'function-call') {
+  if (['resolve-futures', 'function-call', 'os-call'].includes(event.tag)) {
     const snapshot = dispatch({tag:'dump'})
     assert.equal(snapshot.tag,'dump-result')
     await writeFile(mode === 'start' ? replyText : output,snapshot.val,{flag:'wx'})
