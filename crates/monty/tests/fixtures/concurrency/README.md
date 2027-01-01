@@ -19,7 +19,7 @@ Routine linting and formatting exclude this directory to preserve the inputs and
 - `concurrent_io` and `coordinator_stress` check scheduler lifetime and retained objects.
 - `public_async`, `cancelled_error`, `authored_cancellation` and `api_extensions` cover public APIs.
     [The public async contract](public_async/contract.json) and its hash manifest pin the expected results and inputs.
-- `upstream_merge` covers exception chaining, generator errors and annotations.
+- `upstream_merge` covers exception chaining, generator errors, annotations and suspended text reads.
 - `baseline` supplies the source for [snapshot candidates](../README.md#frozen-v40-baseline).
 
 The original fixtures came from commit `34519dd69d7f50f825cbe20a83b388169ea29f1f`.

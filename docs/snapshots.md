@@ -407,7 +407,8 @@ Decompression throws if the output exceeds that limit.
 - **Load only dumps this host produced.**
     Monty checks the header, size and some structural invariants, but these checks cannot make an untrusted dump safe.
 - **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
-    This pre-release fork writes and accepts only format 68.
+    This pre-release fork writes and accepts only format 69.
+    Format 68 did not record newline conversion for suspended `Path.read_text()` calls.
     Format 67 stored exception arguments and chains in a different layout.
     Format 66 can contain cached AnyIO modules without the new helpers.
     Earlier fork snapshots and upstream snapshots cannot be loaded.

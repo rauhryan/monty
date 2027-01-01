@@ -26,6 +26,9 @@ fn start(source: &str) -> ReplProgress {
     let ReplProgress::OsCall(call) = progress else {
         return progress;
     };
+    if matches!(call.function_call, OsFunctionCall::ReadText(_)) {
+        return ReplProgress::OsCall(call);
+    }
     assert!(matches!(&call.function_call, OsFunctionCall::Import(args) if args.module == "cleanup"));
     let file = ModuleFile {
         path: "/cleanup.py".to_owned(),
@@ -41,6 +44,15 @@ fn resume(progress: ReplProgress, batch: &Value) -> ReplProgress {
             panic!("call acknowledgement")
         };
         return call.resume_pending(PrintWriter::Stdout).unwrap();
+    }
+    if let ReplProgress::OsCall(call) = progress {
+        assert!(matches!(call.function_call, OsFunctionCall::ReadText(_)));
+        let [reply] = batch["results"].as_array().unwrap().as_slice() else {
+            panic!("expected one read_text reply")
+        };
+        assert_eq!(reply["id"], call.call_id);
+        let text = MontyObject::string(reply["value"].as_str().unwrap());
+        return call.resume(text, PrintWriter::Stdout).unwrap();
     }
     let cancel = batch.get("cancel").map(|value| value.as_str().unwrap().to_owned());
     let results = batch
@@ -75,6 +87,10 @@ fn boundary(mut progress: ReplProgress, step: bool) -> (ReplProgress, Value) {
         progress = call.resume_pending(PrintWriter::Stdout).unwrap();
     }
     let view = match &progress {
+        ReplProgress::OsCall(call) => {
+            assert!(matches!(call.function_call, OsFunctionCall::ReadText(_)));
+            json!({"call": {"id": call.call_id, "label": call.function_call.name()}})
+        }
         ReplProgress::ResolveFutures(pending) => {
             let mut ids = pending.pending_call_ids().to_vec();
             ids.sort_unstable();
@@ -333,7 +349,7 @@ fn main() {
     } else {
         if matches!(
             progress,
-            ReplProgress::ResolveFutures(_) | ReplProgress::FunctionCall(_)
+            ReplProgress::ResolveFutures(_) | ReplProgress::FunctionCall(_) | ReplProgress::OsCall(_)
         ) {
             fs::write(
                 args.last().unwrap(),

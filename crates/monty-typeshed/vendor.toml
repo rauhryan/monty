@@ -19,6 +19,7 @@ additions = [
 
 files = [
     "VERSIONS",
+    "__future__.pyi",
     "_collections_abc.pyi",
     "_heapq.pyi",
     "_io.pyi",

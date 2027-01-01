@@ -696,6 +696,21 @@
     ],
     "result": "ok"
   },
+  "upstream_merge/read_text": {
+    "source": "upstream_merge/read_text.py",
+    "steps": [
+      [
+        "call",
+        "Path.read_text"
+      ]
+    ],
+    "batches": [
+      {
+        "Path.read_text": "a\nb\r\nc\rd"
+      }
+    ],
+    "result": "lines: a\nb\nc\nd"
+  },
   "upstream_merge/task_exception": {
     "source": "upstream_merge/task_exception.py",
     "steps": [
